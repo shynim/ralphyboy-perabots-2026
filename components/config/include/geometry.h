@@ -1,0 +1,101 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace perabot::config::geometry {
+
+struct sensor_pose_2d {
+    float x_m;
+    float y_m;
+    float yaw_rad;
+};
+
+struct arm_footprint {
+    float front_radius_m;
+    float rear_radius_m;
+    float half_width_m;
+    float gripper_reach_m;
+    float max_height_m;
+    bool allow_turn_in_place;
+};
+
+// ---------------------------------------------------------------------------
+// Chassis, wheels, encoders & arm state footprints (start values to measure)
+// ---------------------------------------------------------------------------
+inline constexpr float body_length_m = 0.140f;
+inline constexpr float body_width_m = 0.095f;
+inline constexpr float outer_wheel_width_m = 0.140f;
+inline constexpr float wheel_diameter_m = 0.045f;
+inline constexpr float wheel_radius_m = wheel_diameter_m * 0.5f;
+inline constexpr float wheel_track_m = 0.122f;
+inline constexpr float front_swept_radius_m = 0.100f;
+inline constexpr float max_safe_turn_in_place_radius_m = 0.105f;
+inline constexpr float max_chassis_dimension_m = 0.200f;
+
+inline constexpr float encoder_cpr_left = 100.0f;
+inline constexpr float encoder_cpr_right = 100.0f;
+
+inline constexpr size_t arm_state_count = 4;
+inline constexpr arm_footprint arm_footprints[arm_state_count] = {
+    // ARM_STOWED
+    {0.100f, 0.095f, 0.070f, 0.050f, 0.150f, true},
+    // ARM_OPEN_LOW
+    {0.150f, 0.095f, 0.070f, 0.130f, 0.070f, false},
+    // ARM_CLOSED_LOW
+    {0.150f, 0.095f, 0.070f, 0.130f, 0.070f, false},
+    // ARM_CARRY
+    {0.135f, 0.095f, 0.070f, 0.110f, 0.075f, true},
+};
+
+// ---------------------------------------------------------------------------
+// Sensor mounting geometry (robot frame: origin at axle midpoint, +x fwd, +y left)
+// ---------------------------------------------------------------------------
+inline constexpr sensor_pose_2d lidar_pose = {0.010f, 0.0f, 0.0f};
+inline constexpr float lidar_direction_sign = 1.0f;
+inline constexpr float lidar_scan_plane_height_m = 0.078f;
+
+inline constexpr size_t sonar_count = 5;
+// Order: 0=front, 1=front-left 45 deg, 2=front-right 45 deg, 3=left, 4=right
+inline constexpr sensor_pose_2d sonar_poses[sonar_count] = {
+    {0.070f, 0.000f, 0.0f},
+    {0.055f, 0.045f, 0.78539816f},
+    {0.055f, -0.045f, -0.78539816f},
+    {0.000f, 0.060f, 1.57079633f},
+    {0.000f, -0.060f, -1.57079633f},
+};
+
+inline constexpr float qtr_axle_forward_m = 0.065f;
+inline constexpr float qtr_lateral_offset_m = 0.0f;
+inline constexpr float qtr_pitch_m = 0.009525f;  // 0.375 in QTR-8RC sensor pitch
+
+inline constexpr float colour_sensor_x_m = 0.050f;
+inline constexpr float colour_sensor_y_m = 0.0f;
+
+// ---------------------------------------------------------------------------
+// Arena dimensions & cell geometry
+// ---------------------------------------------------------------------------
+inline constexpr float trial1_field_width_m = 1.22f;
+inline constexpr float trial1_field_length_m = 2.44f;
+inline constexpr float trial1_goal_x_m = 0.61f;
+inline constexpr float trial1_goal_y_m = 2.20f;
+inline constexpr float trial1_grid_cell_m = 0.025f;
+inline constexpr uint8_t trial1_grid_cols = 49u;
+inline constexpr uint8_t trial1_grid_rows = 98u;
+inline constexpr float trial1_obstacle_inflation_m = 0.090f;
+
+inline constexpr uint8_t maze_cols = 4u;
+inline constexpr uint8_t maze_rows = 9u;
+inline constexpr float maze_cell_pitch_m = 0.250f;
+inline constexpr float maze_clear_width_m = 0.238f;
+inline constexpr float maze_half_cell_m = 0.119f;
+inline constexpr float maze_wall_height_m = 0.100f;
+
+inline constexpr uint8_t board_cols = 3u;
+inline constexpr uint8_t board_rows = 3u;
+inline constexpr float board_pitch_forward_m = 0.400f;
+inline constexpr float board_pitch_across_m = 0.300f;
+inline constexpr float board_line_width_m = 0.020f;
+inline constexpr float piece_height_m = 0.050f;
+
+}  // namespace perabot::config::geometry

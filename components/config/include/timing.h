@@ -1,0 +1,89 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace perabot::config::timing {
+
+// ---------------------------------------------------------------------------
+// Control loop & FreeRTOS task parameters (240 MHz CPU, 1000 Hz RTOS tick)
+// ---------------------------------------------------------------------------
+inline constexpr uint64_t ctrl_period_us = 5000ull;       // 200 Hz
+inline constexpr uint64_t ctrl_jitter_target_us = 100ull;
+inline constexpr uint64_t deadman_period_us = 10000ull;   // 100 Hz check
+inline constexpr uint64_t deadman_max_ctrl_age_us = 50000ull;
+inline constexpr uint32_t task_wdt_timeout_ms = 1000u;
+
+inline constexpr int core_ctrl = 1;
+inline constexpr int core_io_and_mission = 0;
+
+// Higher number = higher FreeRTOS priority (below ESP-IDF timer=22 / IPC=24)
+inline constexpr uint32_t prio_supervisor = 21u;
+inline constexpr uint32_t prio_ctrl = 20u;
+inline constexpr uint32_t prio_sensor_io = 20u;
+inline constexpr uint32_t prio_imu = 19u;
+inline constexpr uint32_t prio_lidar = 18u;
+inline constexpr uint32_t prio_percept = 10u;
+inline constexpr uint32_t prio_mission = 8u;
+inline constexpr uint32_t prio_telem = 2u;
+
+inline constexpr size_t stack_bytes_ctrl = 4096u;
+inline constexpr size_t stack_bytes_supervisor = 3072u;
+inline constexpr size_t stack_bytes_sensor_io = 4096u;
+inline constexpr size_t stack_bytes_imu = 3072u;
+inline constexpr size_t stack_bytes_lidar = 4096u;
+inline constexpr size_t stack_bytes_percept = 8192u;
+inline constexpr size_t stack_bytes_mission = 8192u;
+inline constexpr size_t stack_bytes_telem = 4096u;
+
+// ---------------------------------------------------------------------------
+// Hardware & bus timing budgets / timeouts (microseconds / milliseconds)
+// ---------------------------------------------------------------------------
+inline constexpr uint32_t i2c_timeout_ms = 3u;
+inline constexpr uint64_t dir_applied_timeout_us = 20000ull;
+inline constexpr uint64_t expander_readback_period_us = 100000ull;
+inline constexpr uint64_t btn_poll_period_us = 20000ull;      // 50 Hz
+inline constexpr uint64_t btn_long_press_us = 1000000ull;     // 1 s
+inline constexpr uint64_t btn_cal_hold_us = 2000000ull;       // 2 s
+inline constexpr uint64_t qtr_charge_pulse_us = 10ull;
+
+inline constexpr uint64_t sonar_slot_period_us = 20000ull;    // 20 ms per slot
+inline constexpr uint64_t sonar_cycle_period_us = 120000ull;  // 6 slots = 120 ms
+inline constexpr uint64_t sonar_no_echo_timeout_us = 25000ull;
+inline constexpr size_t sonar_schedule_len = 6u;
+
+inline constexpr float lidar_byte_time_us = 86.8f;            // ~1 / (115200 / 10)
+inline constexpr uint64_t lidar_silent_restart_us = 300000ull;
+inline constexpr uint64_t lidar_silent_fail_us = 2000000ull;
+inline constexpr uint64_t imu_silent_warn_us = 50000ull;
+inline constexpr uint64_t stall_detect_us = 300000ull;
+
+// ---------------------------------------------------------------------------
+// Heartbeat limits, sample staleness & mission progress guards
+// ---------------------------------------------------------------------------
+inline constexpr uint64_t hb_limit_ctrl_us = 20000ull;
+inline constexpr uint64_t hb_limit_imu_us = 50000ull;
+inline constexpr uint64_t hb_limit_sensor_io_us = 50000ull;
+inline constexpr uint64_t hb_limit_lidar_us = 100000ull;
+inline constexpr uint64_t hb_limit_percept_us = 300000ull;
+inline constexpr uint64_t hb_limit_mission_us = 500000ull;
+
+inline constexpr uint64_t stale_imu_us = 50000ull;
+inline constexpr uint64_t stale_sonar_us = 250000ull;
+inline constexpr uint64_t stale_line_us = 10000ull;
+inline constexpr uint64_t stale_colour_us = 1000000ull;
+inline constexpr uint64_t stale_lidar_sector_us = 150000ull;
+inline constexpr uint64_t stale_obstacle_summary_us = 200000ull;
+inline constexpr uint64_t stale_pose_us = 20000ull;
+inline constexpr uint64_t stale_pose_corr_us = 300000ull;
+inline constexpr uint64_t stale_motion_result_us = 100000ull;
+inline constexpr uint64_t stale_dir_req_us = 20000ull;
+inline constexpr uint64_t stale_map_snapshot_us = 500000ull;
+
+inline constexpr uint64_t mission_silence_stop_us = 500000ull;
+inline constexpr uint64_t progress_recovery_us = 5000000ull;   // 5 s
+inline constexpr uint64_t progress_attempt_fail_us = 15000000ull;  // 15 s
+inline constexpr uint64_t tile_led_display_us = 1000000ull;    // 1 s
+inline constexpr uint64_t cal_done_led_us = 2000000ull;        // 2 s
+
+}  // namespace perabot::config::timing
