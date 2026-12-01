@@ -7,12 +7,12 @@ from pathlib import Path
 
 FILES: dict[str, str] = {
     "components/perception/CMakeLists.txt": """idf_component_register(
-    SRCS "occupancy.cpp" "scan_assembler.cpp"
+    SRCS "occupancy.cpp" "scan_assembler.cpp" "deskew.cpp"
     INCLUDE_DIRS "include"
     REQUIRES core config estimation
 )
 """,
-    "components/perception/include/scan_assembler.h": """#pragma once
+    "components/perception/include/deskew.h": """#pragma once
 
 #include <cstddef>
 #include <cstdint>
@@ -23,44 +23,40 @@ FILES: dict[str, str] = {
 
 namespace perabot::perception {
 
-struct assembled_point {
+struct deskewed_point {
     uint64_t timestamp_us;
-    float x_robot_m;
-    float y_robot_m;
+    float x_world_m;
+    float y_world_m;
     float range_m;
     float bearing_rad;
     uint8_t flags;
     bool valid;
 };
 
-class scan_assembler {
+class deskew {
 public:
     static constexpr size_t k_max_points = config::tuning::max_sector_points;
     static constexpr float k_min_valid_range_m = 0.15f;
     static constexpr float k_max_valid_range_m = 6.00f;
 
-    scan_assembler() noexcept = default;
+    deskew() noexcept = default;
 
     void set_lidar_extrinsics(float lidar_x_m,
                               float lidar_y_m,
                               float lidar_yaw_offset_rad,
                               float lidar_dir_sign) noexcept;
 
-    size_t assemble_sector(const core::lidar_sector& sector,
-                           const estimation::pose_history& history,
-                           assembled_point* out_points,
-                           size_t max_out) const noexcept;
+    size_t deskew_sector_to_trial_frame(const core::lidar_sector& sector,
+                                        const estimation::pose_history& history,
+                                        deskewed_point* out_points,
+                                        size_t max_out) const noexcept;
 
-    void assemble_sector(const core::lidar_sector& sector,
-                         const estimation::pose_history& history,
-                         float lidar_x_m,
-                         float lidar_y_m,
-                         float lidar_yaw_offset_rad,
-                         float lidar_dir_sign,
-                         float* out_x_robot,
-                         float* out_y_robot,
-                         bool* out_valid,
-                         size_t max_pts) const noexcept;
+    void deskew_sector_to_trial_frame(const core::lidar_sector& sector,
+                                      const estimation::pose_history& history,
+                                      float* out_x_world,
+                                      float* out_y_world,
+                                      bool* out_valid,
+                                      size_t max_pts) const noexcept;
 
 private:
     float lidar_x_m_{0.010f};
@@ -71,7 +67,7 @@ private:
 
 }  // namespace perabot::perception
 """,
-    "components/perception/scan_assembler.cpp": """#include "scan_assembler.h"
+    "components/perception/deskew.cpp": """#include "deskew.h"
 
 #include <cmath>
 
@@ -90,7 +86,6 @@ uint64_t estimate_point_time_us(const core::lidar_sector& sector,
             const uint64_t base_us = sector.packet_time_us[pkt_idx];
             const size_t sub_idx = point_idx % 4u;
             if (sector.rpm > 1.0f) {
-                // One revolution = 60e6 / rpm us; 360 deg / 90 packets / 4 pts = 1 deg per point.
                 const float deg_per_pt = 1.0f;
                 const float us_per_deg = 60000000.0f / (sector.rpm * 360.0f);
                 const uint64_t sub_offset_us =
@@ -133,20 +128,20 @@ bool lookup_pose_with_fallback(const estimation::pose_history& history,
 
 }  // namespace
 
-void scan_assembler::set_lidar_extrinsics(float lidar_x_m,
-                                          float lidar_y_m,
-                                          float lidar_yaw_offset_rad,
-                                          float lidar_dir_sign) noexcept {
+void deskew::set_lidar_extrinsics(float lidar_x_m,
+                                  float lidar_y_m,
+                                  float lidar_yaw_offset_rad,
+                                  float lidar_dir_sign) noexcept {
     lidar_x_m_ = lidar_x_m;
     lidar_y_m_ = lidar_y_m;
     lidar_yaw_offset_rad_ = lidar_yaw_offset_rad;
     lidar_dir_sign_ = (lidar_dir_sign < 0.0f) ? -1.0f : 1.0f;
 }
 
-size_t scan_assembler::assemble_sector(const core::lidar_sector& sector,
-                                       const estimation::pose_history& history,
-                                       assembled_point* out_points,
-                                       size_t max_out) const noexcept {
+size_t deskew::deskew_sector_to_trial_frame(const core::lidar_sector& sector,
+                                            const estimation::pose_history& history,
+                                            deskewed_point* out_points,
+                                            size_t max_out) const noexcept {
     if (out_points == nullptr || max_out == 0) {
         return 0;
     }
@@ -158,22 +153,20 @@ size_t scan_assembler::assemble_sector(const core::lidar_sector& sector,
 
     size_t valid_count = 0;
     for (size_t i = 0; i < count; ++i) {
-        assembled_point& pt = out_points[i];
+        deskewed_point& pt = out_points[i];
         pt.timestamp_us = estimate_point_time_us(sector, i, count);
         pt.range_m = sector.range_m[i];
         pt.bearing_rad = core::wrap_angle_rad(lidar_dir_sign_ * sector.angle_rad[i] +
                                               lidar_yaw_offset_rad_);
         pt.flags = sector.flags[i];
-        pt.x_robot_m = 0.0f;
-        pt.y_robot_m = 0.0f;
+        pt.x_world_m = 0.0f;
+        pt.y_world_m = 0.0f;
         pt.valid = false;
 
-        // Bit 0x80 marks invalid/no-return in LDS02RR-style decoded flags.
         const bool flag_invalid = ((pt.flags & 0x80u) != 0u);
         const bool range_ok = (pt.range_m >= k_min_valid_range_m) &&
                               (pt.range_m <= k_max_valid_range_m) &&
                               std::isfinite(pt.range_m);
-
         if (flag_invalid || !range_ok) {
             continue;
         }
@@ -183,17 +176,18 @@ size_t scan_assembler::assemble_sector(const core::lidar_sector& sector,
             continue;
         }
 
-        // Transform from LiDAR mount frame into robot frame (x forward, y left).
-        const float x_in_lidar = pt.range_m * std::cos(pt.bearing_rad);
-        const float y_in_lidar = pt.range_m * std::sin(pt.bearing_rad);
+        const float x_lidar = pt.range_m * std::cos(pt.bearing_rad);
+        const float y_lidar = pt.range_m * std::sin(pt.bearing_rad);
 
         const float cos_off = std::cos(lidar_yaw_offset_rad_);
         const float sin_off = std::sin(lidar_yaw_offset_rad_);
-        const float rot_x = x_in_lidar * cos_off - y_in_lidar * sin_off;
-        const float rot_y = x_in_lidar * sin_off + y_in_lidar * cos_off;
+        const float x_robot = lidar_x_m_ + (x_lidar * cos_off - y_lidar * sin_off);
+        const float y_robot = lidar_y_m_ + (x_lidar * sin_off + y_lidar * cos_off);
 
-        pt.x_robot_m = lidar_x_m_ + rot_x;
-        pt.y_robot_m = lidar_y_m_ + rot_y;
+        const float cos_yaw = std::cos(pose_at_pt.angle_rad);
+        const float sin_yaw = std::sin(pose_at_pt.angle_rad);
+        pt.x_world_m = pose_at_pt.x_m + (x_robot * cos_yaw - y_robot * sin_yaw);
+        pt.y_world_m = pose_at_pt.y_m + (x_robot * sin_yaw + y_robot * cos_yaw);
         pt.valid = true;
         ++valid_count;
     }
@@ -201,17 +195,13 @@ size_t scan_assembler::assemble_sector(const core::lidar_sector& sector,
     return valid_count;
 }
 
-void scan_assembler::assemble_sector(const core::lidar_sector& sector,
-                                     const estimation::pose_history& history,
-                                     float lidar_x_m,
-                                     float lidar_y_m,
-                                     float lidar_yaw_offset_rad,
-                                     float lidar_dir_sign,
-                                     float* out_x_robot,
-                                     float* out_y_robot,
-                                     bool* out_valid,
-                                     size_t max_pts) const noexcept {
-    if (out_x_robot == nullptr || out_y_robot == nullptr || out_valid == nullptr || max_pts == 0) {
+void deskew::deskew_sector_to_trial_frame(const core::lidar_sector& sector,
+                                          const estimation::pose_history& history,
+                                          float* out_x_world,
+                                          float* out_y_world,
+                                          bool* out_valid,
+                                          size_t max_pts) const noexcept {
+    if (out_x_world == nullptr || out_y_world == nullptr || out_valid == nullptr || max_pts == 0) {
         return;
     }
 
@@ -221,8 +211,8 @@ void scan_assembler::assemble_sector(const core::lidar_sector& sector,
             : max_pts;
 
     for (size_t i = 0; i < count; ++i) {
-        out_x_robot[i] = 0.0f;
-        out_y_robot[i] = 0.0f;
+        out_x_world[i] = 0.0f;
+        out_y_world[i] = 0.0f;
         out_valid[i] = false;
 
         const float range_m = sector.range_m[i];
@@ -241,24 +231,33 @@ void scan_assembler::assemble_sector(const core::lidar_sector& sector,
             continue;
         }
 
-        const float dir_sign = (lidar_dir_sign < 0.0f) ? -1.0f : 1.0f;
-        const float bearing = core::wrap_angle_rad(dir_sign * sector.angle_rad[i] +
-                                                   lidar_yaw_offset_rad);
-        out_x_robot[i] = lidar_x_m + range_m * std::cos(bearing);
-        out_y_robot[i] = lidar_y_m + range_m * std::sin(bearing);
+        const float bearing = core::wrap_angle_rad(lidar_dir_sign_ * sector.angle_rad[i] +
+                                                   lidar_yaw_offset_rad_);
+        const float x_lidar = range_m * std::cos(bearing);
+        const float y_lidar = range_m * std::sin(bearing);
+
+        const float cos_off = std::cos(lidar_yaw_offset_rad_);
+        const float sin_off = std::sin(lidar_yaw_offset_rad_);
+        const float x_robot = lidar_x_m_ + (x_lidar * cos_off - y_lidar * sin_off);
+        const float y_robot = lidar_y_m_ + (x_lidar * sin_off + y_lidar * cos_off);
+
+        const float cos_yaw = std::cos(pose_at_pt.angle_rad);
+        const float sin_yaw = std::sin(pose_at_pt.angle_rad);
+        out_x_world[i] = pose_at_pt.x_m + (x_robot * cos_yaw - y_robot * sin_yaw);
+        out_y_world[i] = pose_at_pt.y_m + (x_robot * sin_yaw + y_robot * cos_yaw);
         out_valid[i] = true;
     }
 }
 
 }  // namespace perabot::perception
 """,
-    "host_test/test_scan_assembler.cpp": """#include <cassert>
+    "host_test/test_deskew.cpp": """#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 
+#include "deskew.h"
 #include "pose_history.h"
-#include "scan_assembler.h"
 #include "units.h"
 
 namespace {
@@ -286,53 +285,55 @@ int main() {
     using perabot::core::k_half_pi;
     using perabot::core::lidar_sector;
     using perabot::estimation::pose_history;
-    using perabot::perception::assembled_point;
-    using perabot::perception::scan_assembler;
+    using perabot::perception::deskew;
+    using perabot::perception::deskewed_point;
 
     pose_history hist;
-    hist.push(make_pose(100000ULL, 1, 0.10f, 0.20f, 0.0f));
-    hist.push(make_pose(150000ULL, 2, 0.20f, 0.20f, 0.0f));
+    // Pose at 100,000 us: x = 0.20, y = 0.10, yaw = 0 rad
+    hist.push(make_pose(100000ULL, 1, 0.20f, 0.10f, 0.0f));
+    // Pose at 120,000 us: x = 0.40, y = 0.10, yaw = +90 deg
+    hist.push(make_pose(120000ULL, 2, 0.40f, 0.10f, k_half_pi));
 
     lidar_sector sec{};
     sec.start_time_us = 100000ULL;
-    sec.end_time_us = 150000ULL;
+    sec.end_time_us = 120000ULL;
     sec.rpm = 300.0f;
     sec.point_count = 3;
-    sec.packet_count = 1;
-    sec.packet_time_us[0] = 100000ULL;
+    sec.packet_count = 0;  // Use start_time_us..end_time_us interpolation
 
-    // Point 0: straight ahead at 1.00 m -> robot x = 0.01 + 1.00 = 1.01 m, y = 0.0 m
+    // Point 0 at t = 100,000 us: range 1.00 m ahead -> x_robot = 1.01, y_robot = 0.0 -> world (1.21, 0.10)
     sec.range_m[0] = 1.00f;
     sec.angle_rad[0] = 0.0f;
     sec.flags[0] = 0x00u;
 
-    // Point 1: left (+90 deg) at 0.50 m -> robot x = 0.01 m, y = 0.50 m
+    // Point 1 at t = 120,000 us: range 0.50 m ahead -> x_robot = 0.51, y_robot = 0.0, yaw = +90 deg -> world (0.40, 0.61)
     sec.range_m[1] = 0.50f;
-    sec.angle_rad[1] = k_half_pi;
+    sec.angle_rad[1] = 0.0f;
     sec.flags[1] = 0x00u;
 
-    // Point 2: inside <0.15 m blind zone -> invalid
-    sec.range_m[2] = 0.10f;
+    // Point 2: invalid flag -> invalid
+    sec.range_m[2] = 0.80f;
     sec.angle_rad[2] = 0.0f;
-    sec.flags[2] = 0x00u;
+    sec.flags[2] = 0x80u;
 
-    scan_assembler asm_mod;
-    asm_mod.set_lidar_extrinsics(0.010f, 0.0f, 0.0f, 1.0f);
+    deskew dk;
+    dk.set_lidar_extrinsics(0.010f, 0.0f, 0.0f, 1.0f);
 
-    assembled_point pts[3]{};
-    const size_t valid_cnt = asm_mod.assemble_sector(sec, hist, pts, 3);
+    deskewed_point pts[3]{};
+    const size_t valid_cnt = dk.deskew_sector_to_trial_frame(sec, hist, pts, 3);
     assert(valid_cnt == 2);
+
     assert(pts[0].valid);
-    assert(approx_eq(pts[0].x_robot_m, 1.01f));
-    assert(approx_eq(pts[0].y_robot_m, 0.0f));
+    assert(approx_eq(pts[0].x_world_m, 1.21f));
+    assert(approx_eq(pts[0].y_world_m, 0.10f));
 
     assert(pts[1].valid);
-    assert(approx_eq(pts[1].x_robot_m, 0.01f));
-    assert(approx_eq(pts[1].y_robot_m, 0.50f));
+    assert(approx_eq(pts[1].x_world_m, 0.40f));
+    assert(approx_eq(pts[1].y_world_m, 0.61f));
 
     assert(!pts[2].valid);
 
-    std::printf("test_scan_assembler passed\\n");
+    std::printf("test_deskew passed\\n");
     return 0;
 }
 """,
@@ -351,7 +352,7 @@ def generate_files(root: Path, force: bool = False) -> None:
 
 
 def run_host_test(root: Path) -> int:
-    exe_name = "test_scan_assembler.exe" if sys.platform.startswith("win") else "test_scan_assembler"
+    exe_name = "test_deskew.exe" if sys.platform.startswith("win") else "test_deskew"
     exe_path = root / "host_test" / exe_name
     cmd = [
         "g++",
@@ -366,8 +367,8 @@ def run_host_test(root: Path) -> int:
         f"-I{root / 'components/estimation/include'}",
         f"-I{root / 'components/perception/include'}",
         str(root / "components/estimation/pose_history.cpp"),
-        str(root / "components/perception/scan_assembler.cpp"),
-        str(root / "host_test/test_scan_assembler.cpp"),
+        str(root / "components/perception/deskew.cpp"),
+        str(root / "host_test/test_deskew.cpp"),
         "-o",
         str(exe_path),
     ]
@@ -380,7 +381,7 @@ def run_host_test(root: Path) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate scan_assembler files and host test.")
+    parser = argparse.ArgumentParser(description="Generate deskew files and host test.")
     parser.add_argument(
         "--root",
         type=Path,
@@ -395,7 +396,7 @@ def main() -> int:
     parser.add_argument(
         "--run-test",
         action="store_true",
-        help="Compile and run host_test/test_scan_assembler.cpp after generating files",
+        help="Compile and run host_test/test_deskew.cpp after generating files",
     )
     args = parser.parse_args()
 
