@@ -7,7 +7,7 @@ set(EXTRA_COMPONENT_DIRS
     "${CMAKE_CURRENT_SOURCE_DIR}/components/core"
     # "${CMAKE_CURRENT_SOURCE_DIR}/components/hal"
     "${CMAKE_CURRENT_SOURCE_DIR}/components/drivers"
-    # "${CMAKE_CURRENT_SOURCE_DIR}/components/perception"
+    "${CMAKE_CURRENT_SOURCE_DIR}/components/perception"
     # "${CMAKE_CURRENT_SOURCE_DIR}/components/estimation"
     # "${CMAKE_CURRENT_SOURCE_DIR}/components/control"
     # "${CMAKE_CURRENT_SOURCE_DIR}/components/planning"
