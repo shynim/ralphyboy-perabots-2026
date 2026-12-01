@@ -6,256 +6,259 @@ import sys
 from pathlib import Path
 
 FILES: dict[str, str] = {
-    "components/estimation/CMakeLists.txt": """idf_component_register(
-    SRCS "pose_history.cpp" "pose_estimator.cpp"
+    "components/perception/CMakeLists.txt": """idf_component_register(
+    SRCS "occupancy.cpp" "scan_assembler.cpp"
     INCLUDE_DIRS "include"
-    REQUIRES core config
+    REQUIRES core config estimation
 )
 """,
-    "components/estimation/include/pose_estimator.h": """#pragma once
+    "components/perception/include/scan_assembler.h": """#pragma once
 
+#include <cstddef>
 #include <cstdint>
 
+#include "pose_history.h"
+#include "tuning.h"
 #include "types.h"
 
-namespace perabot::estimation {
+namespace perabot::perception {
 
-class pose_estimator {
-public:
-    static constexpr float k_max_corr_pos_m = 0.005f;       // 5 mm per tick
-    static constexpr float k_max_corr_angle_deg = 0.5f;     // 0.5 deg per tick
-    static constexpr float k_slip_rate_diff_radps = 0.65f;
-    static constexpr uint64_t k_slip_window_us = 100000ULL; // 100 ms
-
-    pose_estimator() noexcept;
-
-    void init(const core::pose& initial_pose,
-              float track_m,
-              float imu_yaw_offset_rad,
-              float imu_delay_ms) noexcept;
-
-    core::pose step(float dt_sec,
-                    const core::wheel_sample& wheels,
-                    const core::imu_sample& imu,
-                    const core::pose_correction* corr,
-                    uint64_t now_us) noexcept;
-
-    core::pose latest() const noexcept;
-
-private:
-    core::pose state_{};
-    float track_m_{0.122f};
-    float imu_yaw_offset_rad_{0.0f};
-    float imu_delay_us_{0.0f};
-
-    bool has_prev_wheel_{false};
-    int32_t prev_left_count_{0};
-    int32_t prev_right_count_{0};
-
-    bool has_imu_{false};
-    uint32_t last_imu_seq_{0};
-    float last_unwrapped_imu_yaw_{0.0f};
-    uint64_t last_imu_stamp_us_{0};
-
-    uint64_t slip_accum_us_{0};
-    uint32_t last_applied_corr_seq_{0};
-    bool has_applied_corr_{false};
+struct assembled_point {
+    uint64_t timestamp_us;
+    float x_robot_m;
+    float y_robot_m;
+    float range_m;
+    float bearing_rad;
+    uint8_t flags;
+    bool valid;
 };
 
-}  // namespace perabot::estimation
+class scan_assembler {
+public:
+    static constexpr size_t k_max_points = config::tuning::max_sector_points;
+    static constexpr float k_min_valid_range_m = 0.15f;
+    static constexpr float k_max_valid_range_m = 6.00f;
+
+    scan_assembler() noexcept = default;
+
+    void set_lidar_extrinsics(float lidar_x_m,
+                              float lidar_y_m,
+                              float lidar_yaw_offset_rad,
+                              float lidar_dir_sign) noexcept;
+
+    size_t assemble_sector(const core::lidar_sector& sector,
+                           const estimation::pose_history& history,
+                           assembled_point* out_points,
+                           size_t max_out) const noexcept;
+
+    void assemble_sector(const core::lidar_sector& sector,
+                         const estimation::pose_history& history,
+                         float lidar_x_m,
+                         float lidar_y_m,
+                         float lidar_yaw_offset_rad,
+                         float lidar_dir_sign,
+                         float* out_x_robot,
+                         float* out_y_robot,
+                         bool* out_valid,
+                         size_t max_pts) const noexcept;
+
+private:
+    float lidar_x_m_{0.010f};
+    float lidar_y_m_{0.0f};
+    float lidar_yaw_offset_rad_{0.0f};
+    float lidar_dir_sign_{1.0f};
+};
+
+}  // namespace perabot::perception
 """,
-    "components/estimation/pose_estimator.cpp": """#include "pose_estimator.h"
+    "components/perception/scan_assembler.cpp": """#include "scan_assembler.h"
 
 #include <cmath>
 
 #include "units.h"
 
-namespace perabot::estimation {
+namespace perabot::perception {
 
-pose_estimator::pose_estimator() noexcept {
-    state_.timestamp_us = 0;
-    state_.seq = 0;
-    state_.x_m = 0.0f;
-    state_.y_m = 0.0f;
-    state_.angle_rad = 0.0f;
-    state_.speed_mps = 0.0f;
-    state_.turn_rate_radps = 0.0f;
-    state_.quality = 1.0f;
-}
+namespace {
 
-void pose_estimator::init(const core::pose& initial_pose,
-                          float track_m,
-                          float imu_yaw_offset_rad,
-                          float imu_delay_ms) noexcept {
-    state_ = initial_pose;
-    track_m_ = (track_m > 1e-4f) ? track_m : 0.122f;
-    imu_yaw_offset_rad_ = imu_yaw_offset_rad;
-    imu_delay_us_ = imu_delay_ms * 1000.0f;
-
-    has_prev_wheel_ = false;
-    prev_left_count_ = 0;
-    prev_right_count_ = 0;
-
-    has_imu_ = false;
-    last_imu_seq_ = 0;
-    last_unwrapped_imu_yaw_ = 0.0f;
-    last_imu_stamp_us_ = 0;
-
-    slip_accum_us_ = 0;
-    last_applied_corr_seq_ = 0;
-    has_applied_corr_ = false;
-}
-
-core::pose pose_estimator::step(float dt_sec,
-                                const core::wheel_sample& wheels,
-                                const core::imu_sample& imu,
-                                const core::pose_correction* corr,
-                                uint64_t now_us) noexcept {
-    const float safe_dt = (dt_sec > 1e-5f) ? dt_sec : 0.005f;
-    const uint64_t dt_us = static_cast<uint64_t>(safe_dt * 1000000.0f);
-
-    float ds = 0.0f;
-    float w_enc = 0.0f;
-
-    if (!has_prev_wheel_) {
-        has_prev_wheel_ = true;
-        prev_left_count_ = wheels.left_count;
-        prev_right_count_ = wheels.right_count;
-        ds = 0.5f * (wheels.left_speed_mps + wheels.right_speed_mps) * safe_dt;
-        w_enc = (wheels.right_speed_mps - wheels.left_speed_mps) / track_m_;
-    } else {
-        const int32_t d_left = wheels.left_count - prev_left_count_;
-        const int32_t d_right = wheels.right_count - prev_right_count_;
-        prev_left_count_ = wheels.left_count;
-        prev_right_count_ = wheels.right_count;
-
-        const float dist_l = (d_left != 0 || wheels.status != core::sample_status::ok)
-                                 ? (static_cast<float>(d_left) *
-                                    (wheels.left_speed_mps * safe_dt /
-                                     ((d_left != 0) ? static_cast<float>(d_left) : 1.0f)))
-                                 : (wheels.left_speed_mps * safe_dt);
-        const float dist_r = (d_right != 0 || wheels.status != core::sample_status::ok)
-                                 ? (static_cast<float>(d_right) *
-                                    (wheels.right_speed_mps * safe_dt /
-                                     ((d_right != 0) ? static_cast<float>(d_right) : 1.0f)))
-                                 : (wheels.right_speed_mps * safe_dt);
-
-        if (wheels.status == core::sample_status::ok &&
-            (std::fabs(wheels.left_speed_mps) > 1e-4f || std::fabs(wheels.right_speed_mps) > 1e-4f)) {
-            ds = 0.5f * (wheels.left_speed_mps + wheels.right_speed_mps) * safe_dt;
-            w_enc = (wheels.right_speed_mps - wheels.left_speed_mps) / track_m_;
-        } else {
-            // Fallback when speed fields are zeroed in synthetic count tests
-            const float dl_m = static_cast<float>(d_left) * (wheels.left_speed_mps * safe_dt);
-            const float dr_m = static_cast<float>(d_right) * (wheels.right_speed_mps * safe_dt);
-            (void)dist_l;
-            (void)dist_r;
-            ds = 0.5f * (dl_m + dr_m);
-            w_enc = (dr_m - dl_m) / (track_m_ * safe_dt);
-        }
-    }
-
-    const bool imu_valid = (imu.status == core::sample_status::ok);
-    if (imu_valid) {
-        if (!has_imu_) {
-            has_imu_ = true;
-            last_imu_seq_ = imu.seq;
-            last_unwrapped_imu_yaw_ = imu.yaw_rad;
-            last_imu_stamp_us_ = imu.timestamp_us;
-        } else if (imu.seq != last_imu_seq_ || imu.timestamp_us >= last_imu_stamp_us_) {
-            const float delta = core::wrap_angle_rad(imu.yaw_rad -
-                                                     core::wrap_angle_rad(last_unwrapped_imu_yaw_));
-            last_unwrapped_imu_yaw_ += delta;
-            last_imu_seq_ = imu.seq;
-            last_imu_stamp_us_ = imu.timestamp_us;
-        }
-    }
-
-    float target_heading = state_.angle_rad + w_enc * safe_dt;
-    float turn_rate = w_enc;
-
-    if (has_imu_ && imu_valid) {
-        const uint64_t eff_stamp_us =
-            (last_imu_stamp_us_ > static_cast<uint64_t>(std::fmax(0.0f, imu_delay_us_)))
-                ? (last_imu_stamp_us_ - static_cast<uint64_t>(std::fmax(0.0f, imu_delay_us_)))
-                : last_imu_stamp_us_;
-        const float imu_age_sec =
-            (now_us > eff_stamp_us)
-                ? (static_cast<float>(now_us - eff_stamp_us) * 1e-6f)
-                : 0.0f;
-        const float clamped_age_sec = core::clamp_float(imu_age_sec, 0.0f, 0.25f);
-        target_heading = core::wrap_angle_rad(last_unwrapped_imu_yaw_ +
-                                              imu_yaw_offset_rad_ +
-                                              w_enc * clamped_age_sec);
-
-        const float heading_err = core::wrap_angle_rad(target_heading - state_.angle_rad);
-        const float w_imu_implied = heading_err / safe_dt;
-        if (std::fabs(w_enc - w_imu_implied) > k_slip_rate_diff_radps) {
-            slip_accum_us_ += dt_us;
-        } else {
-            slip_accum_us_ = (slip_accum_us_ > dt_us) ? (slip_accum_us_ - dt_us) : 0ULL;
-        }
-
-        if (slip_accum_us_ >= k_slip_window_us) {
-            turn_rate = w_imu_implied;
-            state_.quality = core::clamp_float(state_.quality - 0.05f * (safe_dt / 0.005f),
-                                               0.2f, 1.0f);
-        } else {
-            state_.quality = core::clamp_float(state_.quality + 0.01f * (safe_dt / 0.005f),
-                                               0.2f, 1.0f);
-        }
-    } else {
-        state_.quality = core::clamp_float(state_.quality - 0.02f * (safe_dt / 0.005f),
-                                           0.2f, 1.0f);
-    }
-
-    const float mid_heading =
-        core::wrap_angle_rad(state_.angle_rad + 0.5f * core::wrap_angle_rad(target_heading - state_.angle_rad));
-    state_.x_m += ds * std::cos(mid_heading);
-    state_.y_m += ds * std::sin(mid_heading);
-    state_.angle_rad = target_heading;
-    state_.speed_mps = ds / safe_dt;
-    state_.turn_rate_radps = turn_rate;
-
-    if (corr != nullptr && corr->confidence > 0.0f) {
-        const bool is_new_corr = !has_applied_corr_ || (corr->seq != last_applied_corr_seq_);
-        if (is_new_corr) {
-            const float max_angle_step = core::deg_to_rad(k_max_corr_angle_deg);
-            const float step_dx = core::clamp_float(corr->dx_m, -k_max_corr_pos_m, k_max_corr_pos_m);
-            const float step_dy = core::clamp_float(corr->dy_m, -k_max_corr_pos_m, k_max_corr_pos_m);
-            const float step_da =
-                core::clamp_float(corr->d_angle_rad, -max_angle_step, max_angle_step);
-
-            state_.x_m += step_dx;
-            state_.y_m += step_dy;
-            state_.angle_rad = core::wrap_angle_rad(state_.angle_rad + step_da);
-
-            if (std::fabs(step_dx - corr->dx_m) < 1e-6f &&
-                std::fabs(step_dy - corr->dy_m) < 1e-6f &&
-                std::fabs(step_da - corr->d_angle_rad) < 1e-6f) {
-                last_applied_corr_seq_ = corr->seq;
-                has_applied_corr_ = true;
+uint64_t estimate_point_time_us(const core::lidar_sector& sector,
+                               size_t point_idx,
+                               size_t total_points) noexcept {
+    if (sector.packet_count > 0) {
+        const size_t pkt_idx = point_idx / 4u;
+        if (pkt_idx < sector.packet_count && sector.packet_time_us[pkt_idx] > 0) {
+            const uint64_t base_us = sector.packet_time_us[pkt_idx];
+            const size_t sub_idx = point_idx % 4u;
+            if (sector.rpm > 1.0f) {
+                // One revolution = 60e6 / rpm us; 360 deg / 90 packets / 4 pts = 1 deg per point.
+                const float deg_per_pt = 1.0f;
+                const float us_per_deg = 60000000.0f / (sector.rpm * 360.0f);
+                const uint64_t sub_offset_us =
+                    static_cast<uint64_t>(static_cast<float>(sub_idx) * deg_per_pt * us_per_deg);
+                return base_us + sub_offset_us;
             }
+            return base_us;
         }
     }
 
-    state_.timestamp_us = now_us;
-    state_.seq += 1u;
-    return state_;
+    if (total_points <= 1u || sector.end_time_us <= sector.start_time_us) {
+        return sector.start_time_us;
+    }
+
+    const uint64_t span_us = sector.end_time_us - sector.start_time_us;
+    const float alpha = static_cast<float>(point_idx) / static_cast<float>(total_points - 1u);
+    return sector.start_time_us +
+           static_cast<uint64_t>(static_cast<long double>(alpha) *
+                                 static_cast<long double>(span_us));
 }
 
-core::pose pose_estimator::latest() const noexcept {
-    return state_;
+bool lookup_pose_with_fallback(const estimation::pose_history& history,
+                               uint64_t query_us,
+                               core::pose& out_pose) noexcept {
+    if (history.sample_at(query_us, out_pose)) {
+        return true;
+    }
+    core::pose oldest{};
+    core::pose newest{};
+    if (!history.oldest(oldest) || !history.newest(newest)) {
+        return false;
+    }
+    if (query_us <= oldest.timestamp_us) {
+        out_pose = oldest;
+        return true;
+    }
+    out_pose = newest;
+    return true;
 }
 
-}  // namespace perabot::estimation
+}  // namespace
+
+void scan_assembler::set_lidar_extrinsics(float lidar_x_m,
+                                          float lidar_y_m,
+                                          float lidar_yaw_offset_rad,
+                                          float lidar_dir_sign) noexcept {
+    lidar_x_m_ = lidar_x_m;
+    lidar_y_m_ = lidar_y_m;
+    lidar_yaw_offset_rad_ = lidar_yaw_offset_rad;
+    lidar_dir_sign_ = (lidar_dir_sign < 0.0f) ? -1.0f : 1.0f;
+}
+
+size_t scan_assembler::assemble_sector(const core::lidar_sector& sector,
+                                       const estimation::pose_history& history,
+                                       assembled_point* out_points,
+                                       size_t max_out) const noexcept {
+    if (out_points == nullptr || max_out == 0) {
+        return 0;
+    }
+
+    const size_t count =
+        (static_cast<size_t>(sector.point_count) < max_out)
+            ? static_cast<size_t>(sector.point_count)
+            : max_out;
+
+    size_t valid_count = 0;
+    for (size_t i = 0; i < count; ++i) {
+        assembled_point& pt = out_points[i];
+        pt.timestamp_us = estimate_point_time_us(sector, i, count);
+        pt.range_m = sector.range_m[i];
+        pt.bearing_rad = core::wrap_angle_rad(lidar_dir_sign_ * sector.angle_rad[i] +
+                                              lidar_yaw_offset_rad_);
+        pt.flags = sector.flags[i];
+        pt.x_robot_m = 0.0f;
+        pt.y_robot_m = 0.0f;
+        pt.valid = false;
+
+        // Bit 0x80 marks invalid/no-return in LDS02RR-style decoded flags.
+        const bool flag_invalid = ((pt.flags & 0x80u) != 0u);
+        const bool range_ok = (pt.range_m >= k_min_valid_range_m) &&
+                              (pt.range_m <= k_max_valid_range_m) &&
+                              std::isfinite(pt.range_m);
+
+        if (flag_invalid || !range_ok) {
+            continue;
+        }
+
+        core::pose pose_at_pt{};
+        if (!lookup_pose_with_fallback(history, pt.timestamp_us, pose_at_pt)) {
+            continue;
+        }
+
+        // Transform from LiDAR mount frame into robot frame (x forward, y left).
+        const float x_in_lidar = pt.range_m * std::cos(pt.bearing_rad);
+        const float y_in_lidar = pt.range_m * std::sin(pt.bearing_rad);
+
+        const float cos_off = std::cos(lidar_yaw_offset_rad_);
+        const float sin_off = std::sin(lidar_yaw_offset_rad_);
+        const float rot_x = x_in_lidar * cos_off - y_in_lidar * sin_off;
+        const float rot_y = x_in_lidar * sin_off + y_in_lidar * cos_off;
+
+        pt.x_robot_m = lidar_x_m_ + rot_x;
+        pt.y_robot_m = lidar_y_m_ + rot_y;
+        pt.valid = true;
+        ++valid_count;
+    }
+
+    return valid_count;
+}
+
+void scan_assembler::assemble_sector(const core::lidar_sector& sector,
+                                     const estimation::pose_history& history,
+                                     float lidar_x_m,
+                                     float lidar_y_m,
+                                     float lidar_yaw_offset_rad,
+                                     float lidar_dir_sign,
+                                     float* out_x_robot,
+                                     float* out_y_robot,
+                                     bool* out_valid,
+                                     size_t max_pts) const noexcept {
+    if (out_x_robot == nullptr || out_y_robot == nullptr || out_valid == nullptr || max_pts == 0) {
+        return;
+    }
+
+    const size_t count =
+        (static_cast<size_t>(sector.point_count) < max_pts)
+            ? static_cast<size_t>(sector.point_count)
+            : max_pts;
+
+    for (size_t i = 0; i < count; ++i) {
+        out_x_robot[i] = 0.0f;
+        out_y_robot[i] = 0.0f;
+        out_valid[i] = false;
+
+        const float range_m = sector.range_m[i];
+        const uint8_t flags = sector.flags[i];
+        const bool flag_invalid = ((flags & 0x80u) != 0u);
+        const bool range_ok = (range_m >= k_min_valid_range_m) &&
+                              (range_m <= k_max_valid_range_m) &&
+                              std::isfinite(range_m);
+        if (flag_invalid || !range_ok) {
+            continue;
+        }
+
+        const uint64_t pt_time_us = estimate_point_time_us(sector, i, count);
+        core::pose pose_at_pt{};
+        if (!lookup_pose_with_fallback(history, pt_time_us, pose_at_pt)) {
+            continue;
+        }
+
+        const float dir_sign = (lidar_dir_sign < 0.0f) ? -1.0f : 1.0f;
+        const float bearing = core::wrap_angle_rad(dir_sign * sector.angle_rad[i] +
+                                                   lidar_yaw_offset_rad);
+        out_x_robot[i] = lidar_x_m + range_m * std::cos(bearing);
+        out_y_robot[i] = lidar_y_m + range_m * std::sin(bearing);
+        out_valid[i] = true;
+    }
+}
+
+}  // namespace perabot::perception
 """,
-    "host_test/test_pose_estimator.cpp": """#include <cassert>
+    "host_test/test_scan_assembler.cpp": """#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 
-#include "pose_estimator.h"
+#include "pose_history.h"
+#include "scan_assembler.h"
 #include "units.h"
 
 namespace {
@@ -264,83 +267,72 @@ bool approx_eq(float a, float b, float eps = 1e-3f) {
     return std::fabs(a - b) <= eps;
 }
 
-perabot::core::wheel_sample make_wheels(uint64_t t_us,
-                                        uint32_t seq,
-                                        int32_t l_cnt,
-                                        int32_t r_cnt,
-                                        float l_mps,
-                                        float r_mps) {
-    perabot::core::wheel_sample w{};
-    w.timestamp_us = t_us;
-    w.seq = seq;
-    w.status = perabot::core::sample_status::ok;
-    w.left_count = l_cnt;
-    w.right_count = r_cnt;
-    w.left_speed_mps = l_mps;
-    w.right_speed_mps = r_mps;
-    return w;
-}
-
-perabot::core::imu_sample make_imu(uint64_t t_us, uint32_t seq, float yaw_rad) {
-    perabot::core::imu_sample s{};
-    s.timestamp_us = t_us;
-    s.seq = seq;
-    s.status = perabot::core::sample_status::ok;
-    s.frame_index = static_cast<uint8_t>(seq & 0xFFu);
-    s.yaw_rad = yaw_rad;
-    s.pitch_rad = 0.0f;
-    s.roll_rad = 0.0f;
-    s.accel_x = 0.0f;
-    s.accel_y = 0.0f;
-    s.accel_z = 9.81f;
-    return s;
+perabot::core::pose make_pose(uint64_t t_us, uint32_t seq, float x, float y, float yaw) {
+    perabot::core::pose p{};
+    p.timestamp_us = t_us;
+    p.seq = seq;
+    p.x_m = x;
+    p.y_m = y;
+    p.angle_rad = yaw;
+    p.speed_mps = 0.2f;
+    p.turn_rate_radps = 0.0f;
+    p.quality = 1.0f;
+    return p;
 }
 
 }  // namespace
 
 int main() {
-    using perabot::core::deg_to_rad;
-    using perabot::core::pose;
-    using perabot::core::pose_correction;
-    using perabot::estimation::pose_estimator;
+    using perabot::core::k_half_pi;
+    using perabot::core::lidar_sector;
+    using perabot::estimation::pose_history;
+    using perabot::perception::assembled_point;
+    using perabot::perception::scan_assembler;
 
-    pose init_pose{};
-    init_pose.timestamp_us = 0;
-    init_pose.seq = 0;
-    init_pose.x_m = 0.0f;
-    init_pose.y_m = 0.0f;
-    init_pose.angle_rad = 0.0f;
-    init_pose.speed_mps = 0.0f;
-    init_pose.turn_rate_radps = 0.0f;
-    init_pose.quality = 1.0f;
+    pose_history hist;
+    hist.push(make_pose(100000ULL, 1, 0.10f, 0.20f, 0.0f));
+    hist.push(make_pose(150000ULL, 2, 0.20f, 0.20f, 0.0f));
 
-    pose_estimator est;
-    est.init(init_pose, 0.122f, 0.0f, 0.0f);
+    lidar_sector sec{};
+    sec.start_time_us = 100000ULL;
+    sec.end_time_us = 150000ULL;
+    sec.rpm = 300.0f;
+    sec.point_count = 3;
+    sec.packet_count = 1;
+    sec.packet_time_us[0] = 100000ULL;
 
-    // Straight drive at 0.20 m/s for 5 ms -> 0.001 m advance per step.
-    pose p = est.step(0.005f, make_wheels(5000, 1, 10, 10, 0.20f, 0.20f),
-                      make_imu(5000, 1, 0.0f), nullptr, 5000);
-    assert(approx_eq(p.x_m, 0.001f));
-    assert(approx_eq(p.y_m, 0.0f));
-    assert(approx_eq(p.angle_rad, 0.0f));
+    // Point 0: straight ahead at 1.00 m -> robot x = 0.01 + 1.00 = 1.01 m, y = 0.0 m
+    sec.range_m[0] = 1.00f;
+    sec.angle_rad[0] = 0.0f;
+    sec.flags[0] = 0x00u;
 
-    // Pose correction step clamping: 2 cm -> 5 mm, 3 deg -> 0.5 deg.
-    pose_correction corr{};
-    corr.timestamp_us = 10000;
-    corr.seq = 1;
-    corr.dx_m = 0.02f;
-    corr.dy_m = -0.01f;
-    corr.d_angle_rad = deg_to_rad(3.0f);
-    corr.confidence = 0.9f;
-    corr.snap_node = false;
+    // Point 1: left (+90 deg) at 0.50 m -> robot x = 0.01 m, y = 0.50 m
+    sec.range_m[1] = 0.50f;
+    sec.angle_rad[1] = k_half_pi;
+    sec.flags[1] = 0x00u;
 
-    p = est.step(0.005f, make_wheels(10000, 2, 20, 20, 0.20f, 0.20f),
-                 make_imu(10000, 2, 0.0f), &corr, 10000);
-    assert(approx_eq(p.x_m, 0.001f + 0.001f + 0.005f));
-    assert(approx_eq(p.y_m, -0.005f));
-    assert(approx_eq(p.angle_rad, deg_to_rad(0.5f)));
+    // Point 2: inside <0.15 m blind zone -> invalid
+    sec.range_m[2] = 0.10f;
+    sec.angle_rad[2] = 0.0f;
+    sec.flags[2] = 0x00u;
 
-    std::printf("test_pose_estimator passed\\n");
+    scan_assembler asm_mod;
+    asm_mod.set_lidar_extrinsics(0.010f, 0.0f, 0.0f, 1.0f);
+
+    assembled_point pts[3]{};
+    const size_t valid_cnt = asm_mod.assemble_sector(sec, hist, pts, 3);
+    assert(valid_cnt == 2);
+    assert(pts[0].valid);
+    assert(approx_eq(pts[0].x_robot_m, 1.01f));
+    assert(approx_eq(pts[0].y_robot_m, 0.0f));
+
+    assert(pts[1].valid);
+    assert(approx_eq(pts[1].x_robot_m, 0.01f));
+    assert(approx_eq(pts[1].y_robot_m, 0.50f));
+
+    assert(!pts[2].valid);
+
+    std::printf("test_scan_assembler passed\\n");
     return 0;
 }
 """,
@@ -359,7 +351,7 @@ def generate_files(root: Path, force: bool = False) -> None:
 
 
 def run_host_test(root: Path) -> int:
-    exe_name = "test_pose_estimator.exe" if sys.platform.startswith("win") else "test_pose_estimator"
+    exe_name = "test_scan_assembler.exe" if sys.platform.startswith("win") else "test_scan_assembler"
     exe_path = root / "host_test" / exe_name
     cmd = [
         "g++",
@@ -372,9 +364,10 @@ def run_host_test(root: Path) -> int:
         f"-I{root / 'components/core/include'}",
         f"-I{root / 'components/config/include'}",
         f"-I{root / 'components/estimation/include'}",
+        f"-I{root / 'components/perception/include'}",
         str(root / "components/estimation/pose_history.cpp"),
-        str(root / "components/estimation/pose_estimator.cpp"),
-        str(root / "host_test/test_pose_estimator.cpp"),
+        str(root / "components/perception/scan_assembler.cpp"),
+        str(root / "host_test/test_scan_assembler.cpp"),
         "-o",
         str(exe_path),
     ]
@@ -387,7 +380,7 @@ def run_host_test(root: Path) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate pose_estimator files and host test.")
+    parser = argparse.ArgumentParser(description="Generate scan_assembler files and host test.")
     parser.add_argument(
         "--root",
         type=Path,
@@ -402,7 +395,7 @@ def main() -> int:
     parser.add_argument(
         "--run-test",
         action="store_true",
-        help="Compile and run host_test/test_pose_estimator.cpp after generating files",
+        help="Compile and run host_test/test_scan_assembler.cpp after generating files",
     )
     args = parser.parse_args()
 
