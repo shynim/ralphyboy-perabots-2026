@@ -5,16 +5,16 @@
 
 namespace perabot::hal {
 
-class RegisterBus {
+class register_bus {
 public:
-    virtual ~RegisterBus() = default;
+    virtual ~register_bus() = default;
     virtual bool init(int port_num, int sda_pin, int scl_pin, uint32_t freq_hz, uint32_t timeout_ms) = 0;
     virtual bool write_reg(uint8_t addr, uint8_t reg, const uint8_t* data, size_t len) = 0;
     virtual bool read_reg(uint8_t addr, uint8_t reg, uint8_t* data, size_t len) = 0;
     virtual bool recover_bus() = 0;
 };
 
-class EspI2cBus final : public RegisterBus {
+class EspI2cBus final : public register_bus {
 public:
     EspI2cBus() = default;
     ~EspI2cBus() override;

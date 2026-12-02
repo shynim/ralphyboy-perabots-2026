@@ -1,75 +1,70 @@
-// #include <stdio.h>
-// #include "freertos/FreeRTOS.h"
-// #include "freertos/task.h"
-// #include "esp_timer.h"
-// #include "pins.h"
-// #include "timing.h"
-// #include "lidar_driver.h"
+#include <cstdio>
+#include <cstdint>
 
-// namespace {
-// LidarDriver g_lidar;
-// }
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
-// static void lidar_task(void* arg) {
-//   (void)arg;
-//   TickType_t last_wake = xTaskGetTickCount();
-//   const TickType_t raw_period = pdMS_TO_TICKS(cfg::timing::LIDAR_STEP_MS);
-//   const TickType_t period = (raw_period > 0U) ? raw_period : 1U;
+#include "expander.h"
+#include "i2c.h"
+#include "pins.h"
+#include "timing.h"
 
-//   while (true) {
-//     int64_t now_us = esp_timer_get_time();
-//     g_lidar.step(now_us);
-//     vTaskDelayUntil(&last_wake, period);
-//   }
-// }
+namespace {
 
-// static void monitor_task(void* arg) {
-//   (void)arg;
-//   TickType_t last_wake = xTaskGetTickCount();
-//   const TickType_t period = pdMS_TO_TICKS(100);
-//   LidarPacketSample s{};
+uint64_t now_us() noexcept {
+    const int64_t t = esp_timer_get_time();
+    return (t > 0) ? static_cast<uint64_t>(t) : 0ULL;
+}
 
-//   while (true) {
-//     if (g_lidar.latest(s)) {
-//       for (uint8_t i = 0; i < s.point_count; ++i) {
-//         const LidarPoint& pt = s.points[i];
-//         if (pt.valid && !pt.weak && pt.strength >= 80 && pt.dist_mm >= 150 && pt.dist_mm <= 2500) {
-//           printf("%u,%u,%.1f,%u,ok=%u,bad=%u\n",
-//                  static_cast<unsigned>(pt.angle_deg),
-//                  static_cast<unsigned>(pt.dist_mm),
-//                  s.rpm,
-//                  static_cast<unsigned>(pt.strength),
-//                  static_cast<unsigned>(s.good_packets),
-//                  static_cast<unsigned>(s.bad_checksums));
-//         }
-//       }
-//     }
-//     vTaskDelayUntil(&last_wake, period);
-//   }
-// }
-
-// extern "C" void app_main(void) {
-//   vTaskDelay(pdMS_TO_TICKS(500));
-
-//   g_lidar.init(
-//       cfg::pins::LIDAR_UART_NUM,
-//       cfg::pins::LIDAR_RX_GPIO,
-//       -1,
-//       cfg::timing::LIDAR_BAUD,
-//       cfg::pins::LIDAR_MOTOR_GPIO,
-//       cfg::timing::LIDAR_MOTOR_PWM_HZ,
-//       cfg::timing::LIDAR_MOTOR_RES_B);
-
-//   g_lidar.set_motor_duty_8bit(255);
-//   vTaskDelay(pdMS_TO_TICKS(400));
-//   g_lidar.set_motor_duty_8bit(200);
-
-//   xTaskCreatePinnedToCore(lidar_task,   "lidar_task",   cfg::timing::STACK_LIDAR, nullptr, cfg::timing::PRIO_LIDAR, nullptr, 0);
-//   xTaskCreatePinnedToCore(monitor_task, "monitor_task", 4096,                      nullptr, 4,                       nullptr, 0);
-// }
-
-
+}  // namespace
 
 extern "C" void app_main(void) {
-  
+    namespace pins = perabot::config::pins;
+    namespace timing = perabot::config::timing;
+
+    vTaskDelay(pdMS_TO_TICKS(300));
+
+    perabot::hal::EspI2cBus hal_i2c;
+    const bool bus_ok = hal_i2c.init(
+        pins::i2c0_port,
+        pins::i2c0_sda_gpio,
+        pins::i2c0_scl_gpio,
+        pins::i2c0_freq_hz,
+        timing::i2c_timeout_ms);
+
+    perabot::drivers::expander_driver expander;
+    const bool exp_ok = bus_ok && expander.init(&hal_i2c, pins::mcp23017_addr);
+
+    if (exp_ok) {
+        expander.safe();
+    }
+
+    uint32_t iter = 0u;
+    bool trig_state = false;
+
+    while (true) {
+        const uint64_t t = now_us();
+        if (exp_ok) {
+            (void)expander.set_trigger(0u, trig_state);
+            trig_state = !trig_state;
+            expander.step(t);
+        }
+
+        const auto rep = expander.health();
+        const bool stby_low =
+            (expander.shadow_porta() & perabot::drivers::expander_driver::k_stby_mask) == 0u;
+
+        std::printf(
+            "L0 iter=%u bus_ok=%d exp_ok=%d state=%u stby_low=%d porta=0x%02X err=%u\n",
+            static_cast<unsigned>(iter++),
+            bus_ok ? 1 : 0,
+            exp_ok ? 1 : 0,
+            static_cast<unsigned>(rep.state),
+            stby_low ? 1 : 0,
+            static_cast<unsigned>(expander.shadow_porta()),
+            static_cast<unsigned>(rep.error_count));
+
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
 }

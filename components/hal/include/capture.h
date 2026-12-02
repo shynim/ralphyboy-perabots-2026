@@ -11,9 +11,9 @@ struct edge_event {
     bool falling_valid;
 };
 
-class EdgeTimer {
+class edge_timer {
 public:
-    virtual ~EdgeTimer() = default;
+    virtual ~edge_timer() = default;
     virtual bool init_capture(int group_or_ch, int gpio, bool isr_safe) = 0;
     virtual bool init_edge_irq(int gpio, bool isr_safe) = 0;
     virtual void arm(uint64_t arm_time_us) = 0;
@@ -22,7 +22,7 @@ public:
     virtual bool poll_fall_time(uint64_t& fall_us) = 0;
 };
 
-class EspCaptureTimer final : public EdgeTimer {
+class EspCaptureTimer final : public edge_timer {
 public:
     EspCaptureTimer() = default;
     ~EspCaptureTimer() override;

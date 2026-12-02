@@ -45,7 +45,8 @@ void imu_driver::set_calibration(float yaw_offset_rad, float delay_ms, float yaw
 }
 
 void imu_driver::decode_frame(uint64_t frame_time_us) noexcept {
-    if (!core::rvc_checksum8(frame_buf_)) {
+    const uint8_t expected_csum = core::rvc_checksum8(frame_buf_);
+    if (expected_csum != frame_buf_[k_frame_len - 1u]) {
         error_count_ += 1u;
         state_ = core::health_state::health_degraded;
         return;

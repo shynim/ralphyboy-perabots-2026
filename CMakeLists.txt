@@ -5,7 +5,7 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 set(EXTRA_COMPONENT_DIRS
     "${CMAKE_CURRENT_SOURCE_DIR}/components/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/components/core"
-    # "${CMAKE_CURRENT_SOURCE_DIR}/components/hal"
+    "${CMAKE_CURRENT_SOURCE_DIR}/components/hal"
     "${CMAKE_CURRENT_SOURCE_DIR}/components/drivers"
     "${CMAKE_CURRENT_SOURCE_DIR}/components/perception"
     # "${CMAKE_CURRENT_SOURCE_DIR}/components/estimation"

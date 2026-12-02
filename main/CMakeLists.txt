@@ -6,6 +6,7 @@ idf_component_register(
   REQUIRES
     config
     core
+    hal
     drivers
     esp_timer
 )

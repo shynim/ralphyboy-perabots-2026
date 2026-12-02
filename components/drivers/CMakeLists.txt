@@ -1,12 +1,10 @@
 idf_component_register(
   SRCS
-    "lidar_parser.cpp"
-    "lidar_driver.cpp"
+    "expander.cpp"
   INCLUDE_DIRS
     "include"
   REQUIRES
     config
     core
-    esp_driver_uart
-    esp_driver_ledc
+    hal
 )

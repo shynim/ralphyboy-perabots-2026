@@ -4,15 +4,15 @@
 
 namespace perabot::hal {
 
-class PulseCounter {
+class pulse_counter {
 public:
-    virtual ~PulseCounter() = default;
+    virtual ~pulse_counter() = default;
     virtual bool init(int unit_id, int pin_a, int pin_b, uint32_t glitch_filter_ns) = 0;
     virtual int64_t read_accumulated_count() = 0;
     virtual void reset() = 0;
 };
 
-class EspPcntCounter final : public PulseCounter {
+class EspPcntCounter final : public pulse_counter {
 public:
     EspPcntCounter() = default;
     ~EspPcntCounter() override;

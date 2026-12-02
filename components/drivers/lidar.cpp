@@ -16,6 +16,13 @@ constexpr uint64_t k_rpm_pi_period_us = 20000ULL;
 constexpr uint64_t k_no_pkt_timeout_us = 2000000ULL;
 constexpr uint64_t k_stale_pkt_us = 300000ULL;
 
+bool is_lidar_checksum_valid(const uint8_t* pkt, size_t len) noexcept {
+    if (pkt == nullptr || len < 2u) {
+        return false;
+    }
+    return core::lidar_checksum8(pkt) == pkt[len - 1u];
+}
+
 }  // namespace
 
 bool lidar_driver::init(byte_source* uart,
@@ -128,7 +135,7 @@ void lidar_driver::recompute_obstacle_summary(uint64_t now_us) noexcept {
 }
 
 void lidar_driver::decode_packet(uint64_t pkt_time_us) noexcept {
-    if (!core::lidar_checksum8(pkt_buf_)) {
+    if (!is_lidar_checksum_valid(pkt_buf_, k_pkt_len)) {
         bad_packets_ += 1u;
         error_count_ += 1u;
         state_ = core::health_state::health_degraded;
@@ -211,7 +218,7 @@ void lidar_driver::consume_byte(uint8_t b, uint64_t byte_time_us) noexcept {
 
     pkt_buf_[pkt_idx_++] = b;
     if (pkt_idx_ == k_pkt_len) {
-        if (core::lidar_checksum8(pkt_buf_)) {
+        if (is_lidar_checksum_valid(pkt_buf_, k_pkt_len)) {
             decode_packet(pkt_start_us_);
             pkt_idx_ = 0u;
         } else {

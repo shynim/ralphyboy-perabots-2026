@@ -4,15 +4,15 @@
 
 namespace perabot::hal {
 
-class PwmOutput {
+class pwm_output {
 public:
-    virtual ~PwmOutput() = default;
+    virtual ~pwm_output() = default;
     virtual bool init(int channel_or_timer, int gpio, uint32_t freq_hz, uint8_t resolution_bits, bool active_low) = 0;
     virtual bool set_duty(float duty01) = 0;
     virtual void force_low_immediate() = 0;
 };
 
-class EspPwmOutput final : public PwmOutput {
+class EspPwmOutput final : public pwm_output {
 public:
     EspPwmOutput() = default;
     ~EspPwmOutput() override = default;

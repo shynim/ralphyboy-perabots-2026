@@ -10,16 +10,16 @@ struct timestamped_byte {
     uint8_t byte;
 };
 
-class ByteSource {
+class byte_source {
 public:
-    virtual ~ByteSource() = default;
+    virtual ~byte_source() = default;
     virtual bool init(int port_num, int rx_pin, int tx_pin, int baud, size_t rx_buf_bytes, bool isr_safe) = 0;
     virtual size_t read(timestamped_byte* dst, size_t max_items, uint64_t now_us) = 0;
     virtual uint32_t overflow_count() const = 0;
     virtual void flush() = 0;
 };
 
-class EspUartSource final : public ByteSource {
+class EspUartSource final : public byte_source {
 public:
     EspUartSource() = default;
     ~EspUartSource() override;
