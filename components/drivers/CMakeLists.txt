@@ -6,5 +6,5 @@ idf_component_register(
   REQUIRES
     config
     core
-    hal
+    perabot_hal
 )
