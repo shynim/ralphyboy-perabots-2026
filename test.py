@@ -1,26 +1,24 @@
 from pathlib import Path
 
 ROOT = Path(".")
-
-
-def patch_capture() -> None:
-    p = ROOT / "components/perabot_hal/capture.cpp"
-    if not p.exists():
-        print("Missing components/perabot_hal/capture.cpp")
-        return
-    lines = p.read_text(encoding="utf-8").splitlines()
-    bad_flags = (
-        ".pull_down",
-        ".input_invert",
-    )
-    kept = [line for line in lines if not any(flag in line for flag in bad_flags)]
-    updated = "\n".join(kept) + ("\n" if lines else "")
-    p.write_text(updated, encoding="utf-8")
-    print("Patched components/perabot_hal/capture.cpp")
+IMU_H = ROOT / "components/drivers/include/imu.h"
 
 
 def main() -> None:
-    patch_capture()
+    if not IMU_H.exists():
+        print("Missing components/drivers/include/imu.h")
+        return
+
+    text = IMU_H.read_text(encoding="utf-8")
+    old = "static constexpr uint8_t k_hdr1 = 0x55u;"
+    new = "static constexpr uint8_t k_hdr1 = 0xAAu;  // BNO085 UART-RVC uses 0xAA, 0xAA header"
+
+    if old not in text:
+        print("Could not find k_hdr1 = 0x55u in imu.h")
+        return
+
+    IMU_H.write_text(text.replace(old, new, 1), encoding="utf-8")
+    print("Updated k_hdr1 to 0xAAu in components/drivers/include/imu.h")
 
 
 if __name__ == "__main__":

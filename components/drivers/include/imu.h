@@ -13,7 +13,7 @@ class imu_driver {
 public:
     static constexpr size_t k_frame_len = 19u;
     static constexpr uint8_t k_hdr0 = 0xAAu;
-    static constexpr uint8_t k_hdr1 = 0x55u;
+    static constexpr uint8_t k_hdr1 = 0xAAu;  // BNO085 UART-RVC uses 0xAA, 0xAA header
 
     bool init(byte_source* uart, core::mailbox<core::imu_sample>* out_mailbox = nullptr) noexcept;
     void set_calibration(float yaw_offset_rad, float delay_ms, float yaw_sign = 1.0f) noexcept;

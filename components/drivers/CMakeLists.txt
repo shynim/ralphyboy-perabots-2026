@@ -1,6 +1,7 @@
 idf_component_register(
   SRCS
     "expander.cpp"
+    "imu.cpp"
   INCLUDE_DIRS
     "include"
   REQUIRES
