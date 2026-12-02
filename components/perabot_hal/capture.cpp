@@ -84,8 +84,6 @@ bool EspCaptureTimer::init_capture(int group_or_ch, int gpio, bool isr_safe) {
     ccfg.prescale = 1U;
     ccfg.flags.pos_edge = 1U;
     ccfg.flags.neg_edge = 1U;
-    ccfg.flags.pull_down = 1U;
-    ccfg.flags.input_invert = 0U;
 
     mcpwm_cap_channel_handle_t chan = nullptr;
     if (mcpwm_new_capture_channel(cap_timer_0, &ccfg, &chan) != ESP_OK || chan == nullptr) {
