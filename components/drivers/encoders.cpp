@@ -1,0 +1,156 @@
+#include "encoders.h"
+
+#include "geometry.h"
+#include "units.h"
+
+namespace perabot::drivers {
+
+namespace {
+
+int64_t abs64(int64_t v) noexcept {
+    return (v < 0) ? -v : v;
+}
+
+}  // namespace
+
+bool encoders_driver::init(pulse_counter* left_pcnt,
+                           pulse_counter* right_pcnt,
+                           core::mailbox<core::wheel_sample>* out_mailbox) noexcept {
+    if (left_pcnt == nullptr || right_pcnt == nullptr) {
+        state_ = core::health_state::health_failed;
+        return false;
+    }
+    left_pcnt_ = left_pcnt;
+    right_pcnt_ = right_pcnt;
+    out_mailbox_ = out_mailbox;
+
+    wheel_diameter_m_ = config::geometry::wheel_diameter_m;
+    track_m_ = config::geometry::wheel_track_m;
+    cpr_l_ = static_cast<float>(config::geometry::encoder_cpr_left);
+    cpr_r_ = static_cast<float>(config::geometry::encoder_cpr_right);
+
+    has_prev_ = false;
+    prev_time_us_ = 0ULL;
+    prev_count_l_ = 0;
+    prev_count_r_ = 0;
+    hist_count_ = 0u;
+    hist_idx_ = 0u;
+    seq_ = 0u;
+    latest_ = core::wheel_sample{};
+    state_ = core::health_state::health_ok;
+    return true;
+}
+
+void encoders_driver::set_geometry(float wheel_diameter_m,
+                                   float track_m,
+                                   float counts_per_rev_l,
+                                   float counts_per_rev_r) noexcept {
+    if (wheel_diameter_m > 0.005f) {
+        wheel_diameter_m_ = wheel_diameter_m;
+    }
+    if (track_m > 0.01f) {
+        track_m_ = track_m;
+    }
+    if (counts_per_rev_l > 1.0f) {
+        cpr_l_ = counts_per_rev_l;
+    }
+    if (counts_per_rev_r > 1.0f) {
+        cpr_r_ = counts_per_rev_r;
+    }
+}
+
+core::wheel_sample encoders_driver::step(uint64_t now_us) noexcept {
+    if (left_pcnt_ == nullptr || right_pcnt_ == nullptr) {
+        state_ = core::health_state::health_failed;
+        return latest_;
+    }
+
+    const int64_t cnt_l = left_pcnt_->read_accumulated_count();
+    const int64_t cnt_r = right_pcnt_->read_accumulated_count();
+
+    core::wheel_sample sample{};
+    sample.timestamp_us = now_us;
+    sample.seq = ++seq_;
+    sample.left_count = static_cast<int32_t>(cnt_l);
+    sample.right_count = static_cast<int32_t>(cnt_r);
+
+    if (!has_prev_ || now_us <= prev_time_us_) {
+        has_prev_ = true;
+        prev_time_us_ = now_us;
+        prev_count_l_ = cnt_l;
+        prev_count_r_ = cnt_r;
+        sample.left_speed_mps = 0.0f;
+        sample.right_speed_mps = 0.0f;
+        sample.status = core::sample_status::ok;
+        latest_ = sample;
+        if (out_mailbox_ != nullptr) {
+            out_mailbox_->write(latest_);
+        }
+        return latest_;
+    }
+
+    const float dt_s = static_cast<float>(now_us - prev_time_us_) * 1e-6f;
+    const int64_t dl = cnt_l - prev_count_l_;
+    const int64_t dr = cnt_r - prev_count_r_;
+
+    prev_time_us_ = now_us;
+    prev_count_l_ = cnt_l;
+    prev_count_r_ = cnt_r;
+
+    hist_dl_[hist_idx_] = dl;
+    hist_dr_[hist_idx_] = dr;
+    hist_dt_s_[hist_idx_] = dt_s;
+    hist_idx_ = (hist_idx_ + 1u) % k_speed_avg_window;
+    if (hist_count_ < k_speed_avg_window) {
+        hist_count_ += 1u;
+    }
+
+    int64_t sum_dl = dl;
+    int64_t sum_dr = dr;
+    float sum_dt = dt_s;
+
+    if (abs64(dl) < k_low_count_threshold || abs64(dr) < k_low_count_threshold) {
+        sum_dl = 0;
+        sum_dr = 0;
+        sum_dt = 0.0f;
+        for (size_t i = 0u; i < hist_count_; ++i) {
+            sum_dl += hist_dl_[i];
+            sum_dr += hist_dr_[i];
+            sum_dt += hist_dt_s_[i];
+        }
+    }
+
+    const float circ_m = 3.14159265358979323846f * wheel_diameter_m_;
+    if (sum_dt > 1e-6f) {
+        const float dist_l_m = (static_cast<float>(sum_dl) / cpr_l_) * circ_m;
+        const float dist_r_m = (static_cast<float>(sum_dr) / cpr_r_) * circ_m;
+        sample.left_speed_mps = dist_l_m / sum_dt;
+        sample.right_speed_mps = dist_r_m / sum_dt;
+    }
+
+    sample.status = core::sample_status::ok;
+    state_ = core::health_state::health_ok;
+    latest_ = sample;
+
+    if (out_mailbox_ != nullptr) {
+        out_mailbox_->write(latest_);
+    }
+    return latest_;
+}
+
+core::health_report encoders_driver::health() const noexcept {
+    core::health_report rep{};
+    rep.dev_id = core::device_id::dev_encoders;
+    rep.state = state_;
+    rep.last_sample_us = latest_.timestamp_us;
+    rep.error_count = error_count_;
+    rep.drop_count = drop_count_;
+    return rep;
+}
+
+void encoders_driver::safe() noexcept {
+    latest_.left_speed_mps = 0.0f;
+    latest_.right_speed_mps = 0.0f;
+}
+
+}  // namespace perabot::drivers

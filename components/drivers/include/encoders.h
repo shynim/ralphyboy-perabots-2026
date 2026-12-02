@@ -1,0 +1,59 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#include "driver_io.h"
+#include "mailbox.h"
+#include "types.h"
+
+namespace perabot::drivers {
+
+class encoders_driver {
+public:
+    static constexpr size_t k_speed_avg_window = 4u;
+    static constexpr int64_t k_low_count_threshold = 20;
+
+    bool init(pulse_counter* left_pcnt,
+              pulse_counter* right_pcnt,
+              core::mailbox<core::wheel_sample>* out_mailbox = nullptr) noexcept;
+
+    void set_geometry(float wheel_diameter_m,
+                      float track_m,
+                      float counts_per_rev_l,
+                      float counts_per_rev_r) noexcept;
+
+    core::wheel_sample step(uint64_t now_us) noexcept;
+    core::wheel_sample latest() const noexcept { return latest_; }
+    core::health_report health() const noexcept;
+    void safe() noexcept;
+
+private:
+    pulse_counter* left_pcnt_{nullptr};
+    pulse_counter* right_pcnt_{nullptr};
+    core::mailbox<core::wheel_sample>* out_mailbox_{nullptr};
+
+    float wheel_diameter_m_{0.045f};
+    float track_m_{0.122f};
+    float cpr_l_{360.0f};
+    float cpr_r_{360.0f};
+
+    bool has_prev_{false};
+    uint64_t prev_time_us_{0ULL};
+    int64_t prev_count_l_{0};
+    int64_t prev_count_r_{0};
+
+    int64_t hist_dl_[k_speed_avg_window]{0, 0, 0, 0};
+    int64_t hist_dr_[k_speed_avg_window]{0, 0, 0, 0};
+    float hist_dt_s_[k_speed_avg_window]{0.0f, 0.0f, 0.0f, 0.0f};
+    size_t hist_count_{0u};
+    size_t hist_idx_{0u};
+
+    uint32_t seq_{0u};
+    core::wheel_sample latest_{};
+    core::health_state state_{core::health_state::health_failed};
+    uint32_t error_count_{0u};
+    uint32_t drop_count_{0u};
+};
+
+}  // namespace perabot::drivers
