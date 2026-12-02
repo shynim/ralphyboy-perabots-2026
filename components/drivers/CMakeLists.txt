@@ -2,6 +2,8 @@ idf_component_register(
   SRCS
     "expander.cpp"
     "imu.cpp"
+    "sonar.cpp"
+    "lidar.cpp"
   INCLUDE_DIRS
     "include"
   REQUIRES

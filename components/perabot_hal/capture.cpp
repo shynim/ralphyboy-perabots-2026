@@ -9,6 +9,36 @@
 
 namespace {
 
+constexpr int k_mcpwm_groups = 2;
+constexpr int k_max_ch_per_group = 3;
+
+mcpwm_cap_timer_handle_t g_cap_timers[k_mcpwm_groups]{nullptr, nullptr};
+int g_cap_chan_used[k_mcpwm_groups]{0, 0};
+
+bool ensure_cap_timer(int group_id, mcpwm_cap_timer_handle_t* out_timer) {
+    if (group_id < 0 || group_id >= k_mcpwm_groups || out_timer == nullptr) {
+        return false;
+    }
+    if (g_cap_timers[group_id] == nullptr) {
+        mcpwm_capture_timer_config_t tcfg{};
+        tcfg.group_id = group_id;
+        tcfg.clk_src = MCPWM_CAPTURE_CLK_SRC_DEFAULT;
+        tcfg.resolution_hz = 1000000U;  // 1 MHz -> 1 us ticks
+        mcpwm_cap_timer_handle_t timer = nullptr;
+        if (mcpwm_new_capture_timer(&tcfg, &timer) != ESP_OK || timer == nullptr) {
+            return false;
+        }
+        if (mcpwm_capture_timer_enable(timer) != ESP_OK ||
+            mcpwm_capture_timer_start(timer) != ESP_OK) {
+            mcpwm_del_capture_timer(timer);
+            return false;
+        }
+        g_cap_timers[group_id] = timer;
+    }
+    *out_timer = g_cap_timers[group_id];
+    return true;
+}
+
 bool IRAM_ATTR mcpwm_echo_cap_cb(
     mcpwm_cap_channel_handle_t cap_chan,
     const mcpwm_capture_event_data_t* edata,
@@ -64,44 +94,43 @@ bool EspCaptureTimer::init_capture(int group_or_ch, int gpio, bool isr_safe) {
     }
 
 #if defined(ESP_PLATFORM)
-    static mcpwm_cap_timer_handle_t cap_timer_0 = nullptr;
-    if (cap_timer_0 == nullptr) {
-        mcpwm_capture_timer_config_t tcfg{};
-        tcfg.group_id = 0;
-        tcfg.clk_src = MCPWM_CAPTURE_CLK_SRC_DEFAULT;
-        tcfg.resolution_hz = 1000000U;  // 1 MHz -> 1 us ticks
-        if (mcpwm_new_capture_timer(&tcfg, &cap_timer_0) != ESP_OK || cap_timer_0 == nullptr) {
-            return false;
-        }
-        if (mcpwm_capture_timer_enable(cap_timer_0) != ESP_OK ||
-            mcpwm_capture_timer_start(cap_timer_0) != ESP_OK) {
-            return false;
+    int target_group = -1;
+    for (int g = 0; g < k_mcpwm_groups; ++g) {
+        if (g_cap_chan_used[g] < k_max_ch_per_group) {
+            target_group = g;
+            break;
         }
     }
 
-    mcpwm_capture_channel_config_t ccfg{};
-    ccfg.gpio_num = gpio_;
-    ccfg.prescale = 1U;
-    ccfg.flags.pos_edge = 1U;
-    ccfg.flags.neg_edge = 1U;
+    mcpwm_cap_timer_handle_t cap_timer = nullptr;
+    if (target_group >= 0 && ensure_cap_timer(target_group, &cap_timer)) {
+        mcpwm_capture_channel_config_t ccfg{};
+        ccfg.gpio_num = gpio_;
+        ccfg.prescale = 1U;
+        ccfg.flags.pos_edge = 1U;
+        ccfg.flags.neg_edge = 1U;
 
-    mcpwm_cap_channel_handle_t chan = nullptr;
-    if (mcpwm_new_capture_channel(cap_timer_0, &ccfg, &chan) != ESP_OK || chan == nullptr) {
-        return false;
+        mcpwm_cap_channel_handle_t chan = nullptr;
+        if (mcpwm_new_capture_channel(cap_timer, &ccfg, &chan) == ESP_OK && chan != nullptr) {
+            mcpwm_capture_event_callbacks_t cbs{};
+            cbs.on_cap = mcpwm_echo_cap_cb;
+            if (mcpwm_capture_channel_register_event_callbacks(chan, &cbs, this) == ESP_OK &&
+                mcpwm_capture_channel_enable(chan) == ESP_OK) {
+                cap_chan_handle_ = static_cast<void*>(chan);
+                g_cap_chan_used[target_group] += 1;
+                initialized_ = true;
+                return true;
+            }
+            mcpwm_del_capture_channel(chan);
+        }
     }
 
-    mcpwm_capture_event_callbacks_t cbs{};
-    cbs.on_cap = mcpwm_echo_cap_cb;
-    if (mcpwm_capture_channel_register_event_callbacks(chan, &cbs, this) != ESP_OK ||
-        mcpwm_capture_channel_enable(chan) != ESP_OK) {
-        mcpwm_del_capture_channel(chan);
-        return false;
-    }
-    cap_chan_handle_ = static_cast<void*>(chan);
-#endif
-
+    // Fallback to GPIO edge IRQ if hardware MCPWM capture channels are full.
+    return init_edge_irq(gpio_, isr_safe);
+#else
     initialized_ = true;
     return true;
+#endif
 }
 
 bool EspCaptureTimer::init_edge_irq(int gpio, bool isr_safe) {
