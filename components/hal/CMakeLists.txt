@@ -1,0 +1,27 @@
+idf_component_register(
+  SRCS
+    "clock.cpp"
+    "nvs.cpp"
+    "uart.cpp"
+    "i2c.cpp"
+    "adc.cpp"
+    "pcnt.cpp"
+    "pwm.cpp"
+    "capture.cpp"
+    "rmt.cpp"
+  INCLUDE_DIRS
+    "include"
+  REQUIRES
+    config
+    core
+    esp_timer
+    nvs_flash
+    esp_driver_uart
+    esp_driver_i2c
+    esp_adc
+    esp_driver_pcnt
+    esp_driver_ledc
+    esp_driver_mcpwm
+    esp_driver_gpio
+    esp_driver_rmt
+)
