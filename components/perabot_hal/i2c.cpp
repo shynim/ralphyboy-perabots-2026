@@ -40,8 +40,8 @@ bool EspI2cBus::init(
 
     i2c_master_bus_config_t bus_cfg{};
     bus_cfg.i2c_port = port_num_;
-    bus_cfg.sda_io_num = sda_pin_;
-    bus_cfg.scl_io_num = scl_pin_;
+    bus_cfg.sda_io_num = static_cast<gpio_num_t>(sda_pin_);
+    bus_cfg.scl_io_num = static_cast<gpio_num_t>(scl_pin_);
     bus_cfg.clk_source = I2C_CLK_SRC_DEFAULT;
     bus_cfg.glitch_ignore_cnt = 7;
     bus_cfg.intr_priority = 0;

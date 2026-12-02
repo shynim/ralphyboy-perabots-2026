@@ -58,9 +58,6 @@ bool EspPcntCounter::init(int unit_id, int pin_a, int pin_b, uint32_t glitch_fil
     pcnt_chan_config_t ch_a_cfg{};
     ch_a_cfg.edge_gpio_num = pin_a;
     ch_a_cfg.level_gpio_num = pin_b;
-    ch_a_cfg.flags.virt_edge_io_num = 0;
-    ch_a_cfg.flags.virt_level_io_num = 0;
-    ch_a_cfg.flags.io_loop_back = 0;
     ch_a_cfg.flags.invert_edge_input = 0;
     ch_a_cfg.flags.invert_level_input = 0;
 
@@ -73,9 +70,6 @@ bool EspPcntCounter::init(int unit_id, int pin_a, int pin_b, uint32_t glitch_fil
     pcnt_chan_config_t ch_b_cfg{};
     ch_b_cfg.edge_gpio_num = pin_b;
     ch_b_cfg.level_gpio_num = pin_a;
-    ch_b_cfg.flags.virt_edge_io_num = 0;
-    ch_b_cfg.flags.virt_level_io_num = 0;
-    ch_b_cfg.flags.io_loop_back = 0;
     ch_b_cfg.flags.invert_edge_input = 0;
     ch_b_cfg.flags.invert_level_input = 0;
 
