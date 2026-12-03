@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "encoders.h"
+#include "geometry.h"
 #include "expander.h"
 #include "imu.h"
 #include "lidar.h"
@@ -14,6 +15,7 @@ namespace {
 
 class FakeRegBus final : public perabot::drivers::register_bus {
 public:
+    bool init(int, int, int, uint32_t, uint32_t) noexcept override { return true; }
     bool write_reg(uint8_t addr, uint8_t reg, const uint8_t* data, size_t len) noexcept override {
         (void)addr;
         if (fail_next_ || data == nullptr || reg + len > sizeof(regs_)) {
@@ -45,6 +47,7 @@ public:
 
 class FakePwm final : public perabot::drivers::pwm_output {
 public:
+    bool init(int, int, uint32_t, uint8_t, bool) noexcept override { return true; }
     bool set_duty(float duty01) noexcept override {
         last_duty_ = duty01;
         return true;
@@ -59,6 +62,7 @@ public:
 
 class FakePcnt final : public perabot::drivers::pulse_counter {
 public:
+    bool init(int, int, int, uint32_t) noexcept override { return true; }
     int64_t read_accumulated_count() noexcept override { return count_; }
     void reset() noexcept override { count_ = 0; }
     int64_t count_{0};
@@ -85,6 +89,7 @@ public:
         return n;
     }
 
+    bool init(int, int, int, int, size_t, bool) noexcept override { return true; }
     uint32_t overflow_count() const noexcept override { return 0u; }
     void flush() noexcept override {
         read_idx_ = 0u;
@@ -98,11 +103,14 @@ public:
 
 class FakeEdgeTimer final : public perabot::drivers::edge_timer {
 public:
+    bool init_capture(int, int, bool) noexcept override { return true; }
+    bool init_edge_irq(int, bool) noexcept override { return true; }
     void arm(uint64_t arm_time_us) noexcept override {
         armed_ = true;
         armed_us_ = arm_time_us;
     }
     void disarm() noexcept override { armed_ = false; }
+    bool poll_fall_time(uint64_t&) noexcept override { return false; }
     bool poll_last_pulse(uint64_t& rise_us,
                          uint64_t& fall_us,
                          bool& is_high_now) noexcept override {
@@ -172,8 +180,8 @@ void test_encoders_imu_lidar_sonar() {
     assert(enc.init(&pcnt_l, &pcnt_r));
     enc.set_geometry(0.045f, 0.122f, 360.0f, 360.0f);
     (void)enc.step(1000000ULL);
-    pcnt_l.count_ = 360;
-    pcnt_r.count_ = 360;
+    pcnt_l.count_ = 360 * perabot::config::geometry::encoder_sign_left;  // mirrored encoder
+    pcnt_r.count_ = 360 * perabot::config::geometry::encoder_sign_right;
     const auto ws = enc.step(2000000ULL);
     const float expected_circ = 3.14159265358979323846f * 0.045f;
     assert(std::fabs(ws.left_speed_mps - expected_circ) < 1e-3f);

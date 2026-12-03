@@ -28,6 +28,7 @@ bool encoders_driver::init(pulse_counter* left_pcnt,
     track_m_ = config::geometry::wheel_track_m;
     cpr_l_ = static_cast<float>(config::geometry::encoder_cpr_left);
     cpr_r_ = static_cast<float>(config::geometry::encoder_cpr_right);
+    set_count_signs(config::geometry::encoder_sign_left, config::geometry::encoder_sign_right);
 
     has_prev_ = false;
     prev_time_us_ = 0ULL;
@@ -59,14 +60,19 @@ void encoders_driver::set_geometry(float wheel_diameter_m,
     }
 }
 
+void encoders_driver::set_count_signs(int8_t sign_l, int8_t sign_r) noexcept {
+    sign_l_ = (sign_l < 0) ? -1 : 1;
+    sign_r_ = (sign_r < 0) ? -1 : 1;
+}
+
 core::wheel_sample encoders_driver::step(uint64_t now_us) noexcept {
     if (left_pcnt_ == nullptr || right_pcnt_ == nullptr) {
         state_ = core::health_state::health_failed;
         return latest_;
     }
 
-    const int64_t cnt_l = left_pcnt_->read_accumulated_count();
-    const int64_t cnt_r = right_pcnt_->read_accumulated_count();
+    const int64_t cnt_l = sign_l_ * left_pcnt_->read_accumulated_count();
+    const int64_t cnt_r = sign_r_ * right_pcnt_->read_accumulated_count();
 
     core::wheel_sample sample{};
     sample.timestamp_us = now_us;

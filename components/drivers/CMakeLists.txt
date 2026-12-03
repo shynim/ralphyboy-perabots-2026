@@ -4,6 +4,8 @@ idf_component_register(
     "imu.cpp"
     "sonar.cpp"
     "lidar.cpp"
+    "motors.cpp"
+    "encoders.cpp"
   INCLUDE_DIRS
     "include"
   REQUIRES

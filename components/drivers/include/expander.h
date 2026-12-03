@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "driver_io.h"
+#include "pins.h"
 #include "types.h"
 
 namespace perabot::drivers {
@@ -16,10 +17,10 @@ public:
     static constexpr uint8_t k_olatb = 0x15u;
 
     static constexpr uint8_t k_stby_mask = static_cast<uint8_t>(1u << 5);
-    static constexpr uint8_t k_ain1_mask = static_cast<uint8_t>(1u << 2);
-    static constexpr uint8_t k_ain2_mask = static_cast<uint8_t>(1u << 3);
-    static constexpr uint8_t k_bin1_mask = static_cast<uint8_t>(1u << 4);
-    static constexpr uint8_t k_bin2_mask = static_cast<uint8_t>(1u << 5);
+    static constexpr uint8_t k_left_in1_mask = config::pins::mcp_left_in1_bit;
+    static constexpr uint8_t k_left_in2_mask = config::pins::mcp_left_in2_bit;
+    static constexpr uint8_t k_right_in1_mask = config::pins::mcp_right_in1_bit;
+    static constexpr uint8_t k_right_in2_mask = config::pins::mcp_right_in2_bit;
 
     bool init(register_bus* bus, uint8_t addr, uint8_t iodira_mask = 0xC0u, uint8_t iodirb_mask = 0xC3u) noexcept;
     void step(uint64_t now_us) noexcept;

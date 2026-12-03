@@ -35,6 +35,10 @@ inline constexpr float max_chassis_dimension_m = 0.200f;
 
 inline constexpr float encoder_cpr_left = 100.0f;
 inline constexpr float encoder_cpr_right = 100.0f;
+// Raw PCNT count direction when that wheel drives the robot forward (motors are mirrored).
+// Measured 3 Dec 2026 on the L1 motors bench.
+inline constexpr int8_t encoder_sign_left = -1;
+inline constexpr int8_t encoder_sign_right = 1;
 
 inline constexpr size_t arm_state_count = 4;
 inline constexpr arm_footprint arm_footprints[arm_state_count] = {

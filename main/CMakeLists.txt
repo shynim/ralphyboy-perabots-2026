@@ -9,4 +9,5 @@ idf_component_register(
     perabot_hal
     drivers
     esp_timer
+    esp_driver_gpio
 )

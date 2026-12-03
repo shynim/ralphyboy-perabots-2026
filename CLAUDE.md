@@ -1,0 +1,85 @@
+# PeraBots 2026 robot firmware (ESP32-S3 N16R8)
+
+Autonomous 3-trial competition robot (T1 obstacle field → T2 maze clues → T3 magic-square board). Competition **12 Dec 2026**.
+The design source is the "PeraBots Robot Software Architecture" doc plus arch.md (the user has them; they are not in the repo). Stick to it unless something is clearly wrong; flag deviations, don't silently redesign.
+
+**Token rule for Claude:** use this file's map and API index before opening files. Read a `.cpp` only when changing or debugging it. Grep for a symbol instead of reading whole headers. Never read `sdkconfig` (4k lines), `build/`, `*.exe`, or `__pycache__/`.
+
+## Toolchain (actual, differs from the arch doc)
+- **ESP-IDF v6.1.1** at `C:\esp\v6.1.1\esp-idf` (the arch doc says 5.5.6, but the project was moved to 6.1.1 and the HAL was patched for 6.1 types). Target esp32s3, flash over UART on **COM14**.
+- Windows 11, VS Code ESP-IDF extension, clangd uses `build/compile_commands.json`.
+- Build/flash: `idf.py build`, `idf.py -p COM14 flash monitor` (or use the extension). From a Claude shell (PowerShell), first load the env: `. "C:\Espressif	ools\Microsoft.v6.1.1.PowerShell_profile.ps1"` (the `C:\esp\...\export.ps1` route fails because its venv is missing).
+- Host tests: plain **g++ 13 (MinGW, Strawberry)**, with no CMake yet (`host_test/CMakeLists.txt` from the arch doc is not written). Each `host_test/test_*.cpp` is a standalone `main()` using `assert`, built by hand to a `.exe` next to it, e.g.
+  `g++ -std=c++17 -O1 -Icomponents/core/include -Icomponents/config/include -I<other comps>/include host_test/test_x.cpp <needed .cpp> -o host_test/test_x.exe`
+- `sdkconfig.defaults`: 240 MHz, FREERTOS_HZ=1000, octal PSRAM, UART0 console, no exceptions/RTTI, perf opt, coredump to flash, ISR cache-safe flags. `partitions.csv`: nvs, factory 3 MB, coredump, storage.
+
+## Code style (follow it exactly, it's the user's chosen style and overrides the arch doc's PascalCase)
+- **snake_case for everything**: types (`lidar_sector`, `triple_buffer`, `lidar_driver`), functions, methods, fields (`timestamp_us`, `range_m`, `point_count`). Enums are `enum class foo : uint8_t`.
+- **Exception:** ESP HAL implementation classes and some HAL interfaces are PascalCase (`EspUartSource`, `EspPwmOutput`, `Clock`, `Store`, `AnalogIn`, `PixelOut`, `TestClock`). Other HAL interfaces are snake_case (`byte_source`, `register_bus`, `pulse_counter`, `pwm_output`, `edge_timer`). Keep each one as it is.
+- Namespaces: `perabot::config::{pins,geometry,tuning,timing}`, `perabot::core`, `perabot::hal`, `perabot::drivers`, `perabot::perception`, `perabot::estimation`, `perabot::control`, `perabot::planning`.
+- Constants: `inline constexpr` in config headers; class/file-local constants use the `k_` prefix (`k_pkt_len`). Members use a trailing `_` (`latest_`). Statics in main use the `s_` prefix.
+- Methods are `noexcept`; no exceptions, no RTTI, no heap after init, `float` not `double`, fixed-size arrays only, units in names (`_m`, `_rad`, `_us`, `_mps`, `_radps`).
+- Headers live in `components/<comp>/include/*.h` with `#pragma once`. Comments are short and explain why.
+- HAL `.cpp` files wrap ESP-IDF code in `#if defined(ESP_PLATFORM)`, with host fallbacks/test injectors (`inject_test_pulse`, `set_test_count`), so they also compile under g++.
+- Only `perabot_hal/` and `system/` (and bench `main.cpp`) include ESP-IDF/FreeRTOS headers.
+- The user commits per phase/test with short lowercase messages ("phase 2 deskew added and tested"). Commit only when asked.
+
+## Architecture essentials (from the arch doc)
+- Layers call downward only: mission → planning → perception/estimation/control → drivers → hal → ESP-IDF. Data goes up through `mailbox` (≤128 B, spinlock hooks), `triple_buffer` (big frames), and `spsc_ring` (streams).
+- Cores: **core 1 = CTRL only** (200 Hz, prio 20, GPTimer, QTR ISRs). **Core 0**: SUPERVISOR 21, SENSOR_IO 20 (sole I2C/ADC/RMT owner), IMU 19, LIDAR 18, PERCEPT 10, MISSION 8, TELEM 2. Values are in `timing.h`.
+- Driver contract: `init / step(now_us) / latest() / health() / safe()`. Algorithms never read clocks/hardware; time is passed in.
+- Motor direction goes through the MCP23017 (port B) with a `dir_request`→`dir_applied` handshake (20 ms timeout). Fast stop is both PWMs low, with no I2C needed.
+- Every pin/geometry/tuning/timing value lives only in `components/config/include/*.h`.
+
+## Repo map (status as of 3 Dec 2026)
+```
+CMakeLists.txt        EXTRA_COMPONENT_DIRS: config core perabot_hal drivers perception
+                      (estimation control planning mission system are commented out)
+main/main.cpp         the CURRENT bench under test (now: L1 motors+encoders automatic sequence,
+                      CTRL core1 / SENSOR_IO core0 dir handshake / TELEM). Workflow: develop a bench in
+                      main/, once it passes copy it to apps/<name>/main/main.cpp.
+apps/<name>/          standalone IDF projects using ../../components + root sdkconfig.defaults:
+                      l0_boot_expander, l1_imu_bench, l1_lidar_bench, l1_motors_encoders (PASSED 3 Dec;
+                      ultrasonic bench was never committed)
+tools/lidar_radar.py  live LiDAR radar plot for l1_lidar_bench radar mode
+components/
+  config/include/     pins.h geometry.h tuning.h timing.h        (header-only)
+  core/include/       types.h units.h mailbox.h triple_buffer.h spsc_ring.h crc.h (header-only)
+  perabot_hal/        clock nvs uart i2c adc pcnt pwm capture rmt  (.h in include/, .cpp)
+  drivers/            expander imu sonar lidar motors encoders (all in CMake)
+                      driver_io.h = aliases of HAL interfaces into perabot::drivers
+  perception/         occupancy (in CMake); scan_assembler deskew (.cpp exist, NOT in CMake SRCS)
+  estimation/         pose_history (in CMake); pose_estimator (.cpp exists, NOT in CMake SRCS)
+  control/            wheel_pi path_follower governor primitives (all in CMake)
+  planning/           astar (REQUIRES perception)
+host_test/            test_*.cpp (+ committed .exe): astar deskew drivers_trial1 est_percept_plan governor
+                      hal_3b hal_3c hal_clock_nvs occupancy path_follower pose_estimator
+                      pose_history primitives scan_assembler trial1_e2e wheel_pi
+```
+**Not written yet:** drivers `line colour pixels arm ui`; perception `wall_fit tiles`; planning `maze_model explorer turns board_solver line_graph`; all of `mission/` and `system/`; `apps/`; `tools/`; `host_test/CMakeLists.txt`.
+**Removed 3 Dec:** old `trial1_runner` (was misplaced in HAL) and its test `test_hal_3d_trial1`; recover from git history (before the removal commit) when writing `mission/trial1` / `system`.
+**Built so far:** Phase 0–4 for Trial 1. On hardware: L0 passed, IMU over UART works, LiDAR works (target rpm is **250**, not 300; ok band 230–270).
+When enabling a component in the top CMake, also add its missing `.cpp` files to its `SRCS`.
+
+## API index (public surface; grep the header for full args)
+**core/types.h** enums: `sample_status health_state robot_mode mission_state trial_id colour_class line_pattern primitive_type motion_status arm_state dir_state button_id button_event_type system_event_type device_id task_id`.
+Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle_summary colour_sample pose pose_history_entry pose_correction motion_command motion_result wheel_target dir_request dir_applied map_snapshot system_event health_report task_led_command arm_command log_record calib_data maze_clues`. Samples carry `timestamp_us, seq, status`.
+**core/units.h**: `k_pi k_two_pi k_half_pi k_deg_to_rad k_rad_to_deg k_sonar_us_to_m` + angle/clamp helpers.
+**mailbox<T>**: `set_critical_hooks(enter,exit,ctx)`, `write`, `read`. **triple_buffer<T>**: `acquire_write`, `publish`, `acquire_read(const T*&)`. **spsc_ring<T,N>**: `push pop size clear`. **crc.h**: crc32, lidar/rvc checksums.
+
+**hal** (interface → Esp impl): `Clock`→`EspSystemClock`/`TestClock` (`now_us`); `Store`→`EspNvsStore` (`init save_blob load_blob`); `byte_source`→`EspUartSource` (`init read(timestamped_byte*,max,now) flush`); `register_bus`→`EspI2cBus` (`init write_reg read_reg recover_bus`); `pulse_counter`→`EspPcntCounter`; `pwm_output`→`EspPwmOutput` (`init set_duty force_low_immediate`); `edge_timer`→`EspCaptureTimer` (`init_capture init_edge_irq arm disarm poll_last_pulse poll_fall_time`); `AnalogIn`→`EspAdcChannel`; `PixelOut`→`EspRmtPixels` (`rgb8`).
+
+**drivers**: `expander_driver(init(bus,addr,…) step set_trigger set_stby apply_direction read_port_b_inputs shadow_port*)`; `imu_driver(init(uart,mbox) set_calibration step latest)`; `lidar_driver(init(uart,pwm,triple_buffer*,obs) set_angle_calib step latest latest_obstacle_summary current_rpm motor_duty)`; `sonar_array_driver(init(expander,…) set_schedule step latest(id) health(id))`; `encoders_driver(init set_geometry step→wheel_sample)`; `motor_driver(init set_rail_voltage set_deadband set_slew_limit apply_wheel_targets→motor_step_output applied_*_dir)`. All have `health()` and `safe()`.
+**estimation**: `pose_estimator(init step(dt,…)→pose latest)`, `pose_history(push sample_at newest oldest size clear)`, capacity 256.
+**perception**: `scan_assembler`/`deskew` (`set_lidar_extrinsics`, `assemble_sector`/`deskew_sector_to_trial_frame`); free fns `init_occupancy update_occupancy_from_lidar update_occupancy_from_sonar inflate_occupancy build_obstacle_summary`, `cell_state`.
+**control**: `wheel_pi(set_gains reset step)`, `path_follower(set_params compute_pursuit_target→pursuit_output)`, `governor(set_limits clear_stop_latch filter_target→wheel_target)` + `governor_status`, `primitives(set_config start_stop start_drive_distance start_turn_to start_follow_path update_path step→primitive_output)` with its own `primitive_kind/primitive_status` enums.
+**planning**: `plan_astar_bounded(...)→astar_result`, `plan_gap_fallback(...)`.
+
+## Known deviations / cleanup candidates (raise them with the user, don't fix unasked)
+- IDF 6.1.1 vs the doc's 5.5.6; snake_case vs the doc's PascalCase; LiDAR 250 rpm vs 300.
+- HAL component is named `perabot_hal` (not `hal`) to avoid an IDF name clash.
+- Committed `.exe`s and `__pycache__`; `test.py` belongs in `tools/`.
+- Host test `test_drivers_trial1` fails at the IMU yaw assert (line ~207) since the on-robot `imu.cpp` fix; encoder/motor parts pass.
+- Motors bench (3 Dec): TB6612 channel A drives the RIGHT motor, B the LEFT (wires unreachable) → handled in `pins.h`: `motor_pwm_left_gpio=21`, `mcp_left_in1/2_bit`=B4/B5, right = GPIO2 + B2/B3; `expander.h` uses `k_left_*`/`k_right_*` masks from pins; left encoder raw count is negative going forward → `geometry::encoder_sign_left = -1`, applied in `encoders_driver`. Deadband ≈0.06–0.07 duty both wheels, ~9,900 counts/s per unit duty, reversal 2 ticks, brake ~110 ms.
+- `EspPwmOutput` maps LEDC timer = channel % 4, so servo-lift ch 4 shares timer 0 with the left motor (50 Hz vs 20 kHz clash), and `set_duty` after `force_low_immediate` re-inits at a hard-coded 20 kHz. Fix before the arm bench.
+- Bench tasks use `vTaskDelay`-style loops, not the GPTimer + notify the arch specifies (fine for benches; `system/` must use GPTimer).

@@ -171,8 +171,8 @@ bool expander_driver::set_stby(bool enabled) noexcept {
 bool expander_driver::apply_direction(const core::dir_request& req,
                                       core::dir_applied& applied_out,
                                       uint64_t now_us) noexcept {
-    dir_to_pins(req.left_dir, k_ain1_mask, k_ain2_mask, shadow_portb_);
-    dir_to_pins(req.right_dir, k_bin1_mask, k_bin2_mask, shadow_portb_);
+    dir_to_pins(req.left_dir, k_left_in1_mask, k_left_in2_mask, shadow_portb_);
+    dir_to_pins(req.right_dir, k_right_in1_mask, k_right_in2_mask, shadow_portb_);
 
     const bool ok = flush_outputs();
     applied_out.req_id = req.req_id;
@@ -215,7 +215,7 @@ core::health_report expander_driver::health() const noexcept {
 void expander_driver::safe() noexcept {
     shadow_porta_ = static_cast<uint8_t>(shadow_porta_ & static_cast<uint8_t>(~k_stby_mask));
     shadow_portb_ = static_cast<uint8_t>(
-        shadow_portb_ & static_cast<uint8_t>(~(k_ain1_mask | k_ain2_mask | k_bin1_mask | k_bin2_mask)));
+        shadow_portb_ & static_cast<uint8_t>(~(k_left_in1_mask | k_left_in2_mask | k_right_in1_mask | k_right_in2_mask)));
     if (bus_ != nullptr) {
         (void)bus_->write_reg(addr_, k_olata, &shadow_porta_, 1u);
         (void)bus_->write_reg(addr_, k_olatb, &shadow_portb_, 1u);

@@ -22,6 +22,8 @@ public:
                       float track_m,
                       float counts_per_rev_l,
                       float counts_per_rev_r) noexcept;
+    // +1 or -1 per wheel so counts rise when that wheel drives the robot forward.
+    void set_count_signs(int8_t sign_l, int8_t sign_r) noexcept;
 
     core::wheel_sample step(uint64_t now_us) noexcept;
     core::wheel_sample latest() const noexcept { return latest_; }
@@ -37,6 +39,8 @@ private:
     float track_m_{0.122f};
     float cpr_l_{360.0f};
     float cpr_r_{360.0f};
+    int64_t sign_l_{1};
+    int64_t sign_r_{1};
 
     bool has_prev_{false};
     uint64_t prev_time_us_{0ULL};

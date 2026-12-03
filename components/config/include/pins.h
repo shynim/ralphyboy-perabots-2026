@@ -9,7 +9,9 @@ namespace perabot::config::pins {
 // ---------------------------------------------------------------------------
 inline constexpr int abort_btn_gpio = 0;          // Strap pin: active low with pull-up
 inline constexpr int colour_ldr_adc_gpio = 1;     // ADC1 channel 0: 3.3V -> LDR -> pin -> 10k -> GND
-inline constexpr int motor_pwm_left_gpio = 2;     // TB6612 PWMA, LEDC 20 kHz
+// TB6612 channel A is wired to the RIGHT motor and B to the LEFT (found 3 Dec 2026 on the
+// motors bench; wires not reachable), so left/right are swapped here and in the dir bits below.
+inline constexpr int motor_pwm_left_gpio = 21;    // TB6612 PWMB -> left motor, LEDC 20 kHz
 inline constexpr int servo_grip_gpio = 3;         // Strap pin: LEDC 50 Hz + 10k pull-down
 inline constexpr int qtr_gpio[8] = {4, 5, 6, 7, 15, 16, 17, 18}; // QTR-8RC channels 1..8
 
@@ -26,7 +28,7 @@ inline constexpr int lidar_uart_rx_gpio = 19;     // UART1 RX from LDS02RR TX (1
 inline constexpr int lidar_uart_tx_gpio = -1;     // Unconnected RX-only link
 inline constexpr int imu_uart_rx_gpio = 20;       // UART2 RX from BNO085 UART-RVC (115200 baud, P0=3.3V)
 inline constexpr int imu_uart_tx_gpio = -1;       // Unconnected RX-only link
-inline constexpr int motor_pwm_right_gpio = 21;   // TB6612 PWMB, LEDC 20 kHz
+inline constexpr int motor_pwm_right_gpio = 2;    // TB6612 PWMA -> right motor, LEDC 20 kHz
 
 inline constexpr int enc_left_a_gpio = 38;        // PCNT unit 0 channel A (3.3V encoder)
 inline constexpr int enc_left_b_gpio = 39;        // PCNT unit 0 channel B (3.3V encoder)
@@ -90,10 +92,15 @@ inline constexpr uint8_t mcp_port_a_unused_mask = (1u << 6) | (1u << 7);
 
 inline constexpr uint8_t mcp_btn_task1_bit = (1u << 0);   // B0 (input to GND, pull-up)
 inline constexpr uint8_t mcp_btn_task2_bit = (1u << 1);   // B1 (input to GND, pull-up)
-inline constexpr uint8_t mcp_ain1_bit = (1u << 2);        // B2 (left motor dir 1)
-inline constexpr uint8_t mcp_ain2_bit = (1u << 3);        // B3 (left motor dir 2)
-inline constexpr uint8_t mcp_bin1_bit = (1u << 4);        // B4 (right motor dir 1)
-inline constexpr uint8_t mcp_bin2_bit = (1u << 5);        // B5 (right motor dir 2)
+inline constexpr uint8_t mcp_ain1_bit = (1u << 2);        // B2 TB6612 AIN1 (right motor, see above)
+inline constexpr uint8_t mcp_ain2_bit = (1u << 3);        // B3 TB6612 AIN2
+inline constexpr uint8_t mcp_bin1_bit = (1u << 4);        // B4 TB6612 BIN1 (left motor)
+inline constexpr uint8_t mcp_bin2_bit = (1u << 5);        // B5 TB6612 BIN2
+// Direction bits per wheel: IN1 high + IN2 low = that wheel drives the robot forward.
+inline constexpr uint8_t mcp_left_in1_bit = mcp_bin1_bit;
+inline constexpr uint8_t mcp_left_in2_bit = mcp_bin2_bit;
+inline constexpr uint8_t mcp_right_in1_bit = mcp_ain1_bit;
+inline constexpr uint8_t mcp_right_in2_bit = mcp_ain2_bit;
 inline constexpr uint8_t mcp_port_b_spare_mask = (1u << 6) | (1u << 7);
 
 }  // namespace perabot::config::pins
