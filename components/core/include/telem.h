@@ -20,6 +20,8 @@ enum class telem_record_type : uint8_t {
     ctrl_snapshot = 1,
     loop_stats = 2,
     text = 3,
+    dir_event = 4,
+    device_health = 5,
 };
 
 // record_type 1: one CTRL tick. Pose fields stay 0 until the estimator runs in CTRL.
@@ -54,6 +56,31 @@ struct telem_loop_stats {
     uint32_t reserved[4];
 };
 static_assert(sizeof(telem_loop_stats) == config::tuning::log_payload_bytes, "loop stats must fill the payload");
+
+// record_type 4: one motor direction handshake done by SENSOR_IO (dir_request -> port B -> dir_applied).
+struct telem_dir_event {
+    uint32_t req_id;
+    uint32_t latency_us;      // dir_request issue -> port B written
+    uint32_t i2c_write_us;    // time spent inside apply_direction
+    int8_t left_dir;          // core::dir_state (-1 rev, 0 coast, 1 fwd, 2 brake)
+    int8_t right_dir;
+    uint8_t ok;
+    uint8_t reserved0;
+    uint32_t reserved[8];
+};
+static_assert(sizeof(telem_dir_event) == config::tuning::log_payload_bytes, "dir event must fill the payload");
+
+// record_type 5: one device's health_report, sent about once a second per device.
+struct telem_device_health {
+    uint8_t dev_id;           // core::device_id
+    uint8_t state;            // core::health_state
+    uint16_t reserved0;
+    uint32_t error_count;
+    uint32_t drop_count;
+    uint32_t last_sample_age_us;
+    uint32_t reserved[8];
+};
+static_assert(sizeof(telem_device_health) == config::tuning::log_payload_bytes, "device health must fill the payload");
 
 // record_type 3: short event text, NUL-terminated within the payload.
 inline constexpr size_t k_telem_text_max = config::tuning::log_payload_bytes;

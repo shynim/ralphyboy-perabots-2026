@@ -39,7 +39,14 @@ TYPES = {
         ["max_exec_us", "max_jitter_us", "late_count", "ring_dropped", "stack_free_bytes", "rssi_dbm",
          "frames_sent", "send_fail", "r0", "r1", "r2", "r3"]),
     3: ("text", None, ["text"]),
+    4: ("dir_event", struct.Struct("<3I2b2B8I"),
+        ["req_id", "latency_us", "i2c_write_us", "left_dir", "right_dir", "ok", "reserved0"] + [f"r{i}" for i in range(8)]),
+    5: ("device_health", struct.Struct("<2BH3I8I"),
+        ["dev_id", "state", "reserved0", "error_count", "drop_count", "last_sample_age_us"] + [f"r{i}" for i in range(8)]),
 }
+DEVICES = {0: "lidar", 1: "imu", 2: "sonar_f", 3: "sonar_fl", 4: "sonar_fr", 5: "sonar_l", 6: "sonar_r", 7: "line",
+           8: "colour", 9: "motors", 10: "encoders", 11: "arm", 12: "expander", 13: "pixels"}
+HEALTH = {0: "ok", 1: "DEGRADED", 2: "FAILED"}
 
 
 class Telemetry:
@@ -49,6 +56,9 @@ class Telemetry:
         self.ctrl = deque(maxlen=2000)       # (t_s, fields dict), ~20 s at 100 Hz
         self.stats = {}                      # source name -> latest loop_stats dict
         self.texts = deque(maxlen=8)
+        self.dir_lat = deque(maxlen=200)     # recent dir handshake latencies (us)
+        self.dir_fail = 0
+        self.health = {}                     # device name -> latest health dict
         self.frames = 0
         self.lost = 0
         self.last_seq = None
@@ -107,6 +117,12 @@ class Telemetry:
             self.ctrl.append((t_s, d))
         elif name == "loop_stats":
             self.stats[src] = d
+        elif name == "dir_event":
+            self.dir_lat.append(d["latency_us"])
+            if not d["ok"]:
+                self.dir_fail += 1
+        elif name == "device_health":
+            self.health[DEVICES.get(d["dev_id"], str(d["dev_id"]))] = d
 
     def summary(self):
         with self.lock:
@@ -123,6 +139,14 @@ class Telemetry:
                     extra = (f"  rssi {s['rssi_dbm']} dBm  send fail {s['send_fail']}" if src == "TELEM" else "")
                     lines.append(f"{src:5s} exec max {s['max_exec_us']:5d} us  jitter max {s['max_jitter_us']:5d} us  "
                                  f"late {s['late_count']}  stack free {s['stack_free_bytes']}{extra}")
+            if self.dir_lat:
+                lat = sorted(self.dir_lat)
+                lines.append(f"dir handshakes: {len(lat)} recent, median {lat[len(lat)//2]} us, "
+                             f"worst {lat[-1]} us (limit 20000), failed {self.dir_fail}")
+            if self.health:
+                lines.append("devices: " + "  ".join(
+                    f"{n} {HEALTH.get(h['state'], h['state'])}" + (f" (err {h['error_count']})" if h["error_count"] else "")
+                    for n, h in sorted(self.health.items())))
             return "\n".join(lines)
 
     def flush(self):
@@ -169,15 +193,24 @@ def run_plot(tel):
     import matplotlib.pyplot as plt
     from matplotlib.animation import FuncAnimation
 
-    fig, (ax_w, ax_t) = plt.subplots(2, 1, figsize=(11, 7), gridspec_kw={"height_ratios": [3, 1]})
+    fig, (ax_w, ax_d, ax_t) = plt.subplots(3, 1, figsize=(11, 9), gridspec_kw={"height_ratios": [3, 2, 1.4]})
     fig.canvas.manager.set_window_title("PeraBot telemetry")
-    lines = {k: ax_w.plot([], [], label=k, lw=lw, ls=ls)[0] for k, lw, ls in (
-        ("target_left_mps", 1, "--"), ("meas_left_mps", 1.5, "-"),
-        ("target_right_mps", 1, "--"), ("meas_right_mps", 1.5, "-"))}
-    ax_w.set_ylabel("wheel speed (m/s)")
-    ax_w.set_xlabel("robot time (s)")
-    ax_w.legend(loc="upper left", fontsize=8)
-    ax_w.grid(alpha=0.3)
+    # target_* = whatever the bench commands (speed, or duty in open-loop benches): plotted with duty.
+    panels = (
+        (ax_w, "measured wheel speed (m/s)", (("meas_left_mps", "C0", "-"), ("meas_right_mps", "C3", "-"))),
+        (ax_d, "duty: applied (solid) / target (dashed)", (
+            ("duty_left", "C0", "-"), ("target_left_mps", "C0", "--"),
+            ("duty_right", "C3", "-"), ("target_right_mps", "C3", "--"))),
+    )
+    groups = []
+    for ax, label, keys in panels:
+        lns = {k: ax.plot([], [], label=k, color=c, ls=ls, lw=1.4 if ls == "-" else 1)[0] for k, c, ls in keys}
+        ax.set_ylabel(label, fontsize=8)
+        ax.legend(loc="upper left", fontsize=7)
+        ax.grid(alpha=0.3)
+        groups.append((ax, lns))
+    ax_d.set_xlabel("robot time (s)")
+    lines = {k: ln for _, lns in groups for k, ln in lns.items()}
     ax_t.axis("off")
     text = ax_t.text(0, 1, "", va="top", family="monospace", fontsize=9)
 
@@ -187,13 +220,14 @@ def run_plot(tel):
             msgs = list(tel.texts)
         if pts:
             t = [p[0] for p in pts]
-            for k, ln in lines.items():
-                ln.set_data(t, [p[1][k] for p in pts])
-            ax_w.set_xlim(max(t[0], t[-1] - 10.0), t[-1] + 0.1)
-            vals = [p[1][k] for p in pts for k in lines]
-            lo, hi = min(vals), max(vals)
-            pad = max(0.05, 0.1 * (hi - lo))
-            ax_w.set_ylim(lo - pad, hi + pad)
+            for ax, lns in groups:
+                for k, ln in lns.items():
+                    ln.set_data(t, [p[1][k] for p in pts])
+                ax.set_xlim(max(t[0], t[-1] - 10.0), t[-1] + 0.1)
+                vals = [p[1][k] for p in pts for k in lns]
+                lo, hi = min(vals), max(vals)
+                pad = max(0.05, 0.1 * (hi - lo))
+                ax.set_ylim(lo - pad, hi + pad)
         text.set_text(tel.summary() + ("\n" + "\n".join(msgs[-3:]) if msgs else ""))
         return list(lines.values()) + [text]
 

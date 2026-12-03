@@ -35,12 +35,14 @@ The design source is the "PeraBots Robot Software Architecture" doc plus arch.md
 ```
 CMakeLists.txt        EXTRA_COMPONENT_DIRS: config core perabot_hal drivers perception
                       (estimation control planning mission system are commented out)
-main/main.cpp         the CURRENT bench under test (now: L1 WiFi telemetry bench: fake CTRL load core1,
-                      FAKE_IO core0, TELEM sends frames; nothing moves). Workflow: develop a bench in
+main/main.cpp         the CURRENT bench under test (now: L2 Trial 1 IO bench step 1: fake-planning CTRL drives real
+                      motors+encoders in a 10 s Trial-1-like cycle, real SENSOR_IO expander/dir/50 Hz buttons, WiFi
+                      telem. Next steps add sonars, IMU, LiDAR one at a time at Trial 1 rates). Workflow: develop a bench in
                       main/, once it passes copy it to apps/<name>/main/main.cpp.
 apps/<name>/          standalone IDF projects using ../../components + root sdkconfig.defaults:
                       l0_boot_expander, l1_imu_bench, l1_lidar_bench, l1_motors_encoders (PASSED 3 Dec;
                       l1_telem_bench (WiFi telemetry, PASSED 3 Dec: CTRL late 0, ~0.2% frame loss);
+                      l2_t1_io_motors (step 1, PASSED 4 Dec: dir handshake ~1 ms, CTRL late 0 with WiFi);
                       ultrasonic bench was never committed)
 tools/lidar_radar.py  live LiDAR radar plot for l1_lidar_bench radar mode
 tools/telem_rx.py     WiFi telemetry viewer/logger (beacon discovery, live plot, CSVs in telem_logs/)
@@ -85,5 +87,5 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
 - Motors bench (3 Dec): TB6612 channel A drives the RIGHT motor, B the LEFT (wires unreachable) → handled in `pins.h`: `motor_pwm_left_gpio=21`, `mcp_left_in1/2_bit`=B4/B5, right = GPIO2 + B2/B3; `expander.h` uses `k_left_*`/`k_right_*` masks from pins; left encoder raw count is negative going forward → `geometry::encoder_sign_left = -1`, applied in `encoders_driver`. Deadband ≈0.06–0.07 duty both wheels, ~9,900 counts/s per unit duty, reversal 2 ticks, brake ~110 ms.
 - `EspPwmOutput` maps LEDC timer = channel % 4, so servo-lift ch 4 shares timer 0 with the left motor (50 Hz vs 20 kHz clash), and `set_duty` after `force_low_immediate` re-inits at a hard-coded 20 kHz. Fix before the arm bench.
 - WiFi debug telemetry is NOT in the arch doc (it only has TELEM over UART). Debug-only: `CONFIG_PERABOT_TELEM_WIFI` (perabot_hal/Kconfig) is set only by `sdkconfig.debug`, built in `build_debug/` with its own sdkconfig: `idf.py -B build_debug -D SDKCONFIG=build_debug/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.debug;sdkconfig.wifi" build`. Hotspot creds in git-ignored `sdkconfig.wifi`. The normal `build/` has zero WiFi code (checked with nm). WiFi components are always in perabot_hal PRIV_REQUIRES because IDF resolves REQUIRES before CONFIG_ values; the code is #if'd out. Robot can't use radio at the venue: final rehearsals use the normal build.
-- `partitions.csv` is NOT used: sdkconfig has `PARTITION_TABLE_SINGLE_APP` (1 MB app, no coredump partition). Debug build is ~780 KB.
+- Partition table: `partitions.csv` (CUSTOM, set in sdkconfig.defaults + sdkconfig since 3 Dec; before that IDF's 1 MB single-app+coredump table was used). 3 MB factory app.
 - Bench tasks use `vTaskDelay`-style loops, not the GPTimer + notify the arch specifies (fine for benches; `system/` must use GPTimer).

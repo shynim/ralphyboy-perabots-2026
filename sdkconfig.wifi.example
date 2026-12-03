@@ -1,3 +1,8 @@
 # Copy to sdkconfig.wifi (git-ignored) and fill in your hotspot. 2.4 GHz only: the ESP32-S3 has no 5 GHz.
 CONFIG_PERABOT_TELEM_WIFI_SSID="my-hotspot"
 CONFIG_PERABOT_TELEM_WIFI_PASSWORD="my-password"
+
+# idf.py -B build_debug -D SDKCONFIG=build_debug/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.debug;sdkconfig.wifi" build
+
+# idf.py -B build_debug -p COM14 flash monitor
+
