@@ -1,0 +1,18 @@
+# DEBUG overlay: WiFi telemetry for home testing. NEVER use for the competition build.
+# Builds into its own folder with its own sdkconfig, so the normal build/ and sdkconfig stay radio-free:
+#   idf.py -B build_debug -D SDKCONFIG=build_debug/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.debug;sdkconfig.wifi" build
+#   idf.py -B build_debug -p COM14 flash monitor
+# Hotspot name/password go in sdkconfig.wifi (git-ignored; copy sdkconfig.wifi.example).
+
+CONFIG_PERABOT_TELEM_WIFI=y
+
+# Keep the radio and IP stack off core 1 (CTRL owns it).
+CONFIG_ESP_WIFI_TASK_PINNED_TO_CORE_0=y
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
+# lwIP below every robot task (default 18 ties with LIDAR); TELEM is 2.
+CONFIG_LWIP_TCPIP_TASK_PRIO=3
+
+# WiFi/lwIP buffers in PSRAM to keep internal RAM for the robot; no WiFi NVS (credentials come from here).
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_ESP_WIFI_NVS_ENABLED=n

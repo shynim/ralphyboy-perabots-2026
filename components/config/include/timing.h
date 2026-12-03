@@ -36,6 +36,12 @@ inline constexpr size_t stack_bytes_percept = 8192u;
 inline constexpr size_t stack_bytes_mission = 8192u;
 inline constexpr size_t stack_bytes_telem = 4096u;
 
+// Debug telemetry (WiFi/UDP, debug builds only)
+inline constexpr uint64_t telem_frame_period_us = 20000ull;    // 50 datagrams/s at most
+inline constexpr uint64_t telem_stats_period_us = 1000000ull;  // loop_stats window
+inline constexpr uint64_t telem_beacon_period_us = 1000000ull; // "robot here" broadcast while no PC
+inline constexpr uint64_t telem_peer_timeout_us = 3000000ull;  // PC hello missing this long -> back to beacons
+
 // ---------------------------------------------------------------------------
 // Hardware & bus timing budgets / timeouts (microseconds / milliseconds)
 // ---------------------------------------------------------------------------

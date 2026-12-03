@@ -1,0 +1,20 @@
+menu "PeraBot debug telemetry"
+
+    config PERABOT_TELEM_WIFI
+        bool "Send debug telemetry over WiFi/UDP (NEVER for competition: no radio allowed)"
+        default n
+        help
+            Builds the WiFi STA + UDP link used by tools/telem_rx.py. Leave off in the
+            competition build; turn it on only through sdkconfig.debug (see that file).
+
+    config PERABOT_TELEM_WIFI_SSID
+        string "Hotspot SSID"
+        depends on PERABOT_TELEM_WIFI
+        default ""
+
+    config PERABOT_TELEM_WIFI_PASSWORD
+        string "Hotspot password"
+        depends on PERABOT_TELEM_WIFI
+        default ""
+
+endmenu

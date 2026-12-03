@@ -82,5 +82,7 @@ inline constexpr size_t max_grid_cells = 4900u;  // 49 x 98 = 4802
 inline constexpr size_t log_record_bytes = 64u;
 inline constexpr size_t log_payload_bytes = 48u;
 inline constexpr size_t task_log_ring_capacity = 128u;
+inline constexpr uint16_t telem_udp_port = 47269u;  // robot and PC both use this port
+inline constexpr uint32_t telem_ctrl_decimation = 2u;  // CTRL snapshot every 2nd tick = 100 Hz
 
 }  // namespace perabot::config::tuning

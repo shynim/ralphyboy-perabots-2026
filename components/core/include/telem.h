@@ -1,0 +1,166 @@
+#pragma once
+
+// Debug telemetry: per-task record channels and the UDP frame format.
+// Producers only memcpy a 64 B log_record into their own lock-free ring; a full ring
+// drops the record and counts it, so a producer never waits on telemetry.
+// The PC decoder (tools/telem_rx.py) mirrors every layout here: change both together.
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+#include "spsc_ring.h"
+#include "tuning.h"
+#include "types.h"
+
+namespace perabot::core {
+
+enum class telem_record_type : uint8_t {
+    ctrl_snapshot = 1,
+    loop_stats = 2,
+    text = 3,
+};
+
+// record_type 1: one CTRL tick. Pose fields stay 0 until the estimator runs in CTRL.
+struct telem_ctrl_snapshot {
+    float target_left_mps;
+    float target_right_mps;
+    float meas_left_mps;
+    float meas_right_mps;
+    float duty_left;
+    float duty_right;
+    float x_m;
+    float y_m;
+    float yaw_rad;
+    uint32_t exec_us;
+    uint32_t period_us;
+    uint8_t mode;
+    uint8_t flags;
+    uint16_t reserved;
+};
+static_assert(sizeof(telem_ctrl_snapshot) == config::tuning::log_payload_bytes, "ctrl snapshot must fill the payload");
+
+// record_type 2: loop health of one task over the last report window (maxima reset each window).
+struct telem_loop_stats {
+    uint32_t max_exec_us;
+    uint32_t max_jitter_us;
+    uint32_t late_count;
+    uint32_t ring_dropped;
+    uint32_t stack_free_bytes;
+    int32_t rssi_dbm;      // TELEM only: WiFi signal, 0 when unknown
+    uint32_t frames_sent;  // TELEM only
+    uint32_t send_fail;    // TELEM only
+    uint32_t reserved[4];
+};
+static_assert(sizeof(telem_loop_stats) == config::tuning::log_payload_bytes, "loop stats must fill the payload");
+
+// record_type 3: short event text, NUL-terminated within the payload.
+inline constexpr size_t k_telem_text_max = config::tuning::log_payload_bytes;
+
+// Frame = header + up to k_telem_frame_max_records records, kept under one Ethernet MTU.
+inline constexpr uint32_t k_telem_frame_magic = 0x31544250u;  // "PBT1" little-endian
+inline constexpr uint8_t k_telem_frame_version = 1u;
+inline constexpr size_t k_telem_frame_max_records = 21u;
+
+struct telem_frame_header {
+    uint32_t magic;
+    uint32_t frame_seq;
+    uint16_t record_count;
+    uint8_t version;
+    uint8_t flags;
+    uint32_t dropped_total;  // records lost robot-side (rings full) since boot
+};
+static_assert(sizeof(telem_frame_header) == 16u, "frame header layout is shared with the PC tool");
+
+inline constexpr size_t k_telem_frame_max_bytes =
+    sizeof(telem_frame_header) + k_telem_frame_max_records * sizeof(log_record);
+static_assert(k_telem_frame_max_bytes <= 1472u, "frame must fit one UDP datagram without fragmentation");
+
+/**
+ * One producer's channel: owned by exactly one task (push side) and drained by TELEM (pop side).
+ */
+class telem_channel {
+public:
+    explicit telem_channel(task_id source) noexcept : source_(static_cast<uint8_t>(source)) {}
+
+    bool push(uint64_t now_us, telem_record_type type, const void* payload, size_t len) noexcept {
+        log_record rec{};
+        rec.timestamp_us = now_us;
+        rec.source_id = source_;
+        rec.record_type = static_cast<uint8_t>(type);
+        rec.flags = 0u;
+        rec.seq = seq_++;
+        const size_t n = (len < sizeof(rec.payload)) ? len : sizeof(rec.payload);
+        if (payload != nullptr && n > 0u) {
+            std::memcpy(rec.payload, payload, n);
+        }
+        if (!ring_.push(rec)) {
+            dropped_.fetch_add(1u, std::memory_order_relaxed);
+            return false;
+        }
+        return true;
+    }
+
+    bool push_text(uint64_t now_us, const char* text) noexcept {
+        char buf[k_telem_text_max]{};
+        if (text != nullptr) {
+            size_t i = 0u;
+            for (; i + 1u < sizeof(buf) && text[i] != '\0'; ++i) {
+                buf[i] = text[i];
+            }
+        }
+        return push(now_us, telem_record_type::text, buf, sizeof(buf));
+    }
+
+    bool pop(log_record& out) noexcept { return ring_.pop(out); }
+    uint32_t dropped() const noexcept { return dropped_.load(std::memory_order_relaxed); }
+
+private:
+    spsc_ring<log_record, config::tuning::task_log_ring_capacity> ring_;
+    std::atomic<uint32_t> dropped_{0u};
+    uint32_t seq_{0u};
+    uint8_t source_;
+};
+
+/**
+ * Packs records into one datagram in a caller-owned buffer. TELEM-side only.
+ */
+class telem_frame_builder {
+public:
+    void begin(uint32_t frame_seq, uint32_t dropped_total) noexcept {
+        header_ = telem_frame_header{};
+        header_.magic = k_telem_frame_magic;
+        header_.frame_seq = frame_seq;
+        header_.version = k_telem_frame_version;
+        header_.dropped_total = dropped_total;
+    }
+
+    bool full() const noexcept { return header_.record_count >= k_telem_frame_max_records; }
+    size_t record_count() const noexcept { return header_.record_count; }
+
+    bool add(const log_record& rec) noexcept {
+        if (full()) {
+            return false;
+        }
+        std::memcpy(&buf_[sizeof(telem_frame_header) + header_.record_count * sizeof(log_record)], &rec,
+                    sizeof(log_record));
+        ++header_.record_count;
+        return true;
+    }
+
+    // Writes the header and returns the datagram length; the bytes are at data().
+    // (Kept separate from data(): send(data(), finish()) is fine because data() never changes.)
+    size_t finish() noexcept {
+        std::memcpy(&buf_[0], &header_, sizeof(header_));
+        return sizeof(telem_frame_header) + header_.record_count * sizeof(log_record);
+    }
+
+    const uint8_t* data() const noexcept { return buf_; }
+
+private:
+    telem_frame_header header_{};
+    alignas(8) uint8_t buf_[k_telem_frame_max_bytes]{};
+};
+
+}  // namespace perabot::core

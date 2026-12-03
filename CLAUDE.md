@@ -35,17 +35,19 @@ The design source is the "PeraBots Robot Software Architecture" doc plus arch.md
 ```
 CMakeLists.txt        EXTRA_COMPONENT_DIRS: config core perabot_hal drivers perception
                       (estimation control planning mission system are commented out)
-main/main.cpp         the CURRENT bench under test (now: L1 motors+encoders automatic sequence,
-                      CTRL core1 / SENSOR_IO core0 dir handshake / TELEM). Workflow: develop a bench in
+main/main.cpp         the CURRENT bench under test (now: L1 WiFi telemetry bench: fake CTRL load core1,
+                      FAKE_IO core0, TELEM sends frames; nothing moves). Workflow: develop a bench in
                       main/, once it passes copy it to apps/<name>/main/main.cpp.
 apps/<name>/          standalone IDF projects using ../../components + root sdkconfig.defaults:
                       l0_boot_expander, l1_imu_bench, l1_lidar_bench, l1_motors_encoders (PASSED 3 Dec;
+                      l1_telem_bench (WiFi telemetry, PASSED 3 Dec: CTRL late 0, ~0.2% frame loss);
                       ultrasonic bench was never committed)
 tools/lidar_radar.py  live LiDAR radar plot for l1_lidar_bench radar mode
+tools/telem_rx.py     WiFi telemetry viewer/logger (beacon discovery, live plot, CSVs in telem_logs/)
 components/
   config/include/     pins.h geometry.h tuning.h timing.h        (header-only)
-  core/include/       types.h units.h mailbox.h triple_buffer.h spsc_ring.h crc.h (header-only)
-  perabot_hal/        clock nvs uart i2c adc pcnt pwm capture rmt  (.h in include/, .cpp)
+  core/include/       types.h units.h mailbox.h triple_buffer.h spsc_ring.h crc.h telem.h (header-only)
+  perabot_hal/        clock nvs uart i2c adc pcnt pwm capture rmt udp_link  (.h in include/, .cpp)
   drivers/            expander imu sonar lidar motors encoders (all in CMake)
                       driver_io.h = aliases of HAL interfaces into perabot::drivers
   perception/         occupancy (in CMake); scan_assembler deskew (.cpp exist, NOT in CMake SRCS)
@@ -53,7 +55,7 @@ components/
   control/            wheel_pi path_follower governor primitives (all in CMake)
   planning/           astar (REQUIRES perception)
 host_test/            test_*.cpp (+ committed .exe): astar deskew drivers_trial1 est_percept_plan governor
-                      hal_3b hal_3c hal_clock_nvs occupancy path_follower pose_estimator
+                      telem hal_3b hal_3c hal_clock_nvs occupancy path_follower pose_estimator
                       pose_history primitives scan_assembler trial1_e2e wheel_pi
 ```
 **Not written yet:** drivers `line colour pixels arm ui`; perception `wall_fit tiles`; planning `maze_model explorer turns board_solver line_graph`; all of `mission/` and `system/`; `apps/`; `tools/`; `host_test/CMakeLists.txt`.
@@ -65,9 +67,9 @@ When enabling a component in the top CMake, also add its missing `.cpp` files to
 **core/types.h** enums: `sample_status health_state robot_mode mission_state trial_id colour_class line_pattern primitive_type motion_status arm_state dir_state button_id button_event_type system_event_type device_id task_id`.
 Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle_summary colour_sample pose pose_history_entry pose_correction motion_command motion_result wheel_target dir_request dir_applied map_snapshot system_event health_report task_led_command arm_command log_record calib_data maze_clues`. Samples carry `timestamp_us, seq, status`.
 **core/units.h**: `k_pi k_two_pi k_half_pi k_deg_to_rad k_rad_to_deg k_sonar_us_to_m` + angle/clamp helpers.
-**mailbox<T>**: `set_critical_hooks(enter,exit,ctx)`, `write`, `read`. **triple_buffer<T>**: `acquire_write`, `publish`, `acquire_read(const T*&)`. **spsc_ring<T,N>**: `push pop size clear`. **crc.h**: crc32, lidar/rvc checksums.
+**mailbox<T>**: `set_critical_hooks(enter,exit,ctx)`, `write`, `read`. **triple_buffer<T>**: `acquire_write`, `publish`, `acquire_read(const T*&)`. **spsc_ring<T,N>**: `push pop size clear`. **crc.h**: crc32, lidar/rvc checksums. **telem.h**: `telem_channel(task_id)` (`push push_text pop dropped`, one per producer task), `telem_frame_builder` (`begin add full finish`), payloads `telem_ctrl_snapshot telem_loop_stats`, `telem_record_type`; layouts mirrored in `tools/telem_rx.py`.
 
-**hal** (interface → Esp impl): `Clock`→`EspSystemClock`/`TestClock` (`now_us`); `Store`→`EspNvsStore` (`init save_blob load_blob`); `byte_source`→`EspUartSource` (`init read(timestamped_byte*,max,now) flush`); `register_bus`→`EspI2cBus` (`init write_reg read_reg recover_bus`); `pulse_counter`→`EspPcntCounter`; `pwm_output`→`EspPwmOutput` (`init set_duty force_low_immediate`); `edge_timer`→`EspCaptureTimer` (`init_capture init_edge_irq arm disarm poll_last_pulse poll_fall_time`); `AnalogIn`→`EspAdcChannel`; `PixelOut`→`EspRmtPixels` (`rgb8`).
+**hal** (interface → Esp impl): `Clock`→`EspSystemClock`/`TestClock` (`now_us`); `Store`→`EspNvsStore` (`init save_blob load_blob`); `byte_source`→`EspUartSource` (`init read(timestamped_byte*,max,now) flush`); `register_bus`→`EspI2cBus` (`init write_reg read_reg recover_bus`); `pulse_counter`→`EspPcntCounter`; `pwm_output`→`EspPwmOutput` (`init set_duty force_low_immediate`); `edge_timer`→`EspCaptureTimer` (`init_capture init_edge_irq arm disarm poll_last_pulse poll_fall_time`); `AnalogIn`→`EspAdcChannel`; `PixelOut`→`EspRmtPixels` (`rgb8`); `datagram_link`→`EspUdpLink` (`init(ssid,pass,port) poll(now) peer_ready send stats`, stubs unless `CONFIG_PERABOT_TELEM_WIFI`).
 
 **drivers**: `expander_driver(init(bus,addr,…) step set_trigger set_stby apply_direction read_port_b_inputs shadow_port*)`; `imu_driver(init(uart,mbox) set_calibration step latest)`; `lidar_driver(init(uart,pwm,triple_buffer*,obs) set_angle_calib step latest latest_obstacle_summary current_rpm motor_duty)`; `sonar_array_driver(init(expander,…) set_schedule step latest(id) health(id))`; `encoders_driver(init set_geometry step→wheel_sample)`; `motor_driver(init set_rail_voltage set_deadband set_slew_limit apply_wheel_targets→motor_step_output applied_*_dir)`. All have `health()` and `safe()`.
 **estimation**: `pose_estimator(init step(dt,…)→pose latest)`, `pose_history(push sample_at newest oldest size clear)`, capacity 256.
@@ -82,4 +84,6 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
 - Host test `test_drivers_trial1` fails at the IMU yaw assert (line ~207) since the on-robot `imu.cpp` fix; encoder/motor parts pass.
 - Motors bench (3 Dec): TB6612 channel A drives the RIGHT motor, B the LEFT (wires unreachable) → handled in `pins.h`: `motor_pwm_left_gpio=21`, `mcp_left_in1/2_bit`=B4/B5, right = GPIO2 + B2/B3; `expander.h` uses `k_left_*`/`k_right_*` masks from pins; left encoder raw count is negative going forward → `geometry::encoder_sign_left = -1`, applied in `encoders_driver`. Deadband ≈0.06–0.07 duty both wheels, ~9,900 counts/s per unit duty, reversal 2 ticks, brake ~110 ms.
 - `EspPwmOutput` maps LEDC timer = channel % 4, so servo-lift ch 4 shares timer 0 with the left motor (50 Hz vs 20 kHz clash), and `set_duty` after `force_low_immediate` re-inits at a hard-coded 20 kHz. Fix before the arm bench.
+- WiFi debug telemetry is NOT in the arch doc (it only has TELEM over UART). Debug-only: `CONFIG_PERABOT_TELEM_WIFI` (perabot_hal/Kconfig) is set only by `sdkconfig.debug`, built in `build_debug/` with its own sdkconfig: `idf.py -B build_debug -D SDKCONFIG=build_debug/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.debug;sdkconfig.wifi" build`. Hotspot creds in git-ignored `sdkconfig.wifi`. The normal `build/` has zero WiFi code (checked with nm). WiFi components are always in perabot_hal PRIV_REQUIRES because IDF resolves REQUIRES before CONFIG_ values; the code is #if'd out. Robot can't use radio at the venue: final rehearsals use the normal build.
+- `partitions.csv` is NOT used: sdkconfig has `PARTITION_TABLE_SINGLE_APP` (1 MB app, no coredump partition). Debug build is ~780 KB.
 - Bench tasks use `vTaskDelay`-style loops, not the GPTimer + notify the arch specifies (fine for benches; `system/` must use GPTimer).

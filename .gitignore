@@ -1,1 +1,4 @@
 build/
+build_debug/
+sdkconfig.wifi
+telem_logs/
