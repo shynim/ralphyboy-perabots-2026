@@ -27,17 +27,20 @@ inline uint32_t crc32(const uint8_t* data, size_t len) {
 }
 
 /**
- * @brief Computes the 8-bit sum checksum for an LDS02RR 22-byte packet (bytes 0..19).
+ * @brief Computes the 15-bit Neato-style checksum of an LDS02RR 22-byte packet
+ * (ten little-endian words from bytes 0..19). Compare with bytes 20..21.
  */
-inline uint8_t lidar_checksum8(const uint8_t* pkt22) {
+inline uint16_t lidar_checksum15(const uint8_t* pkt22) {
     if (pkt22 == nullptr) {
         return 0u;
     }
-    uint32_t sum = 0u;
-    for (size_t i = 0u; i < 20u; ++i) {
-        sum += static_cast<uint32_t>(pkt22[i]);
+    uint32_t chk = 0u;
+    for (size_t i = 0u; i < 20u; i += 2u) {
+        const uint32_t word = static_cast<uint32_t>(pkt22[i]) |
+                              (static_cast<uint32_t>(pkt22[i + 1u]) << 8);
+        chk = (chk << 1) + word;
     }
-    return static_cast<uint8_t>(sum & 0xFFu);
+    return static_cast<uint16_t>(((chk & 0x7FFFu) + (chk >> 15)) & 0x7FFFu);
 }
 
 /**

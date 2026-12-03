@@ -15,7 +15,7 @@ class lidar_driver {
 public:
     static constexpr size_t k_pkt_len = 22u;
     static constexpr uint8_t k_start_byte = 0xFAu;
-    static constexpr float k_target_rpm = 300.0f;
+    static constexpr float k_target_rpm = config::tuning::lidar_target_rpm;
     static constexpr float k_rpm_kp = 0.003f;
     static constexpr float k_rpm_ki = 0.001f;
 

@@ -65,7 +65,7 @@ inline constexpr int pcnt_unit_right = 1;
 inline constexpr uint32_t motor_pwm_freq_hz = 20000u;
 inline constexpr uint32_t lidar_motor_pwm_freq_hz = 20000u;
 inline constexpr uint32_t servo_pwm_freq_hz = 50u;
-inline constexpr uint8_t pwm_resolution_bits = 12u;
+inline constexpr uint8_t pwm_resolution_bits = 11u;
 
 inline constexpr int ledc_ch_motor_left = 0;
 inline constexpr int ledc_ch_motor_right = 1;

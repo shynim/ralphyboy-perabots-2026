@@ -10,7 +10,7 @@ namespace perabot::drivers {
 
 namespace {
 
-constexpr size_t k_read_chunk = 256u;
+constexpr size_t k_read_chunk = 64u;
 constexpr float k_deg_to_rad = 3.14159265358979323846f / 180.0f;
 constexpr uint64_t k_rpm_pi_period_us = 20000ULL;
 constexpr uint64_t k_no_pkt_timeout_us = 2000000ULL;
@@ -20,7 +20,9 @@ bool is_lidar_checksum_valid(const uint8_t* pkt, size_t len) noexcept {
     if (pkt == nullptr || len < 2u) {
         return false;
     }
-    return core::lidar_checksum8(pkt) == pkt[len - 1u];
+    const uint16_t received = static_cast<uint16_t>(
+        static_cast<uint16_t>(pkt[len - 2u]) | (static_cast<uint16_t>(pkt[len - 1u]) << 8));
+    return core::lidar_checksum15(pkt) == received;
 }
 
 }  // namespace
