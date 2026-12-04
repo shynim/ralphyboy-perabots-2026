@@ -4,6 +4,9 @@ CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
+# 32 KB instruction cache (default 16): both cores share it, so core 0 (WiFi, LiDAR, planning) evicts
+# CTRL's flash code less often between its 5 ms runs. Costs 16 KB of internal RAM.
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
 
 # CPU frequency and FreeRTOS tick rate (200 Hz control requires >= 1000 Hz tick)
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y

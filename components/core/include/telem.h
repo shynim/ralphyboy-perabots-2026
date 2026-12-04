@@ -23,6 +23,7 @@ enum class telem_record_type : uint8_t {
     dir_event = 4,
     device_health = 5,
     sonar_sample = 6,
+    cpu_stats = 7,
 };
 
 // record_type 1: one CTRL tick. Pose fields stay 0 until the estimator runs in CTRL.
@@ -54,7 +55,10 @@ struct telem_loop_stats {
     int32_t rssi_dbm;      // TELEM only: WiFi signal, 0 when unknown
     uint32_t frames_sent;  // TELEM only
     uint32_t send_fail;    // TELEM only
-    uint32_t reserved[4];
+    uint32_t max_period_us;  // longest wake-to-wake time in the window
+    uint32_t items;          // samples/sectors/cycles handled in the window (meaning per task)
+    uint32_t max_age_us;     // oldest input data this task used (sample timestamp -> use)
+    uint32_t extra;          // per task: LIDAR rpm x10, IMU max gap between samples, CTRL max obstacle-summary age
 };
 static_assert(sizeof(telem_loop_stats) == config::tuning::log_payload_bytes, "loop stats must fill the payload");
 
@@ -99,6 +103,21 @@ struct telem_sonar_sample {
     uint32_t reserved[4];
 };
 static_assert(sizeof(telem_sonar_sample) == config::tuning::log_payload_bytes, "sonar sample must fill the payload");
+
+// record_type 7: CPU use over the last stats window, from FreeRTOS run-time stats, in 0.1 % of one core.
+struct telem_cpu_stats {
+    uint16_t idle_permille[2];        // IDLE0 / IDLE1: free time per core
+    uint16_t task_permille[8];        // indexed by core::task_id
+    uint16_t other_permille[2];       // everything else that ran on that core (WiFi, lwIP, esp_timer, ipc...)
+    uint32_t window_us;
+    uint16_t unpinned_permille;       // unused (0): unpinned tasks are counted in other_permille of their core
+    uint16_t psram_stack_mask;        // bit per core::task_id: that task's stack is in PSRAM (should be 0)
+    uint32_t ctrl_wake_max_us;        // CTRL: GPTimer alarm ISR -> CTRL running, worst in the window
+    uint32_t ctrl_overruns;           // CTRL: alarms that fired while the previous cycle still ran (total)
+    uint32_t ctrl_timer_misses;       // CTRL: no alarm within 4 periods, woke on the fallback timeout (total)
+    uint32_t ctrl_isr_late_max_us;    // CTRL: alarm ISR entry later than the 5 ms grid, worst in the window
+};
+static_assert(sizeof(telem_cpu_stats) == config::tuning::log_payload_bytes, "cpu stats must fill the payload");
 
 // record_type 3: short event text, NUL-terminated within the payload.
 inline constexpr size_t k_telem_text_max = config::tuning::log_payload_bytes;

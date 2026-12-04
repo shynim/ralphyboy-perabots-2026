@@ -37,7 +37,7 @@ TYPES = {
          "x_m", "y_m", "yaw_rad", "exec_us", "period_us", "mode", "flags", "reserved"]),
     2: ("loop_stats", struct.Struct("<5Ii2I4I"),
         ["max_exec_us", "max_jitter_us", "late_count", "ring_dropped", "stack_free_bytes", "rssi_dbm",
-         "frames_sent", "send_fail", "r0", "r1", "r2", "r3"]),
+         "frames_sent", "send_fail", "max_period_us", "items", "max_age_us", "extra"]),
     3: ("text", None, ["text"]),
     4: ("dir_event", struct.Struct("<3I2b2B8I"),
         ["req_id", "latency_us", "i2c_write_us", "left_dir", "right_dir", "ok", "reserved0"] + [f"r{i}" for i in range(8)]),
@@ -48,6 +48,23 @@ TYPES[6] = ("sonar", struct.Struct("<4Bf4I6I"),
             ["sensor_id", "status", "no_echo", "stuck", "range_m", "seq", "interval_us", "age_us", "step_max_us",
              "rise_delay_us", "ping_gap_us"]
             + [f"r{i}" for i in range(4)])
+TYPES[7] = ("cpu", struct.Struct("<12HI2H4I"),
+            ["idle0", "idle1"] + [f"task{i}" for i in range(8)] + ["other0", "other1", "window_us", "unpinned",
+             "psram_stack_mask", "ctrl_wake_max_us", "ctrl_overruns", "ctrl_timer_misses", "ctrl_isr_late_max_us"])
+# loop_stats items / max_age_us / extra meaning per task (see main.cpp fields_for)
+STAT_FIELDS = {"CTRL": ("cycles", "imu age", "obstacle age"), "IO": ("sonars", "sonar age", "sonar step"),
+               "IMU": ("samples", "sample age", "max gap"), "LIDAR": ("sectors", None, "rpm x10"),
+               "PERCEPT": ("sectors", "sector age", "plans"), "MISSION": ("cycles", "obstacle age", None),
+               "TELEM": ("records", None, None)}
+# Task schedule, mirrors main/main.cpp k_sched: core, priority, design period, late limit (us).
+SCHEDULE = [("CTRL", 1, 20, 5000, 5100), ("IO", 0, 20, 5000, 10000), ("IMU", 0, 19, 5000, 10000),
+            ("LIDAR", 0, 18, 5000, 10000), ("PERCEPT", 0, 10, 20000, 40000), ("MISSION", 0, 8, 50000, 100000),
+            ("TELEM", 0, 2, 20000, 40000)]
+TASK_IDX = {"CTRL": 0, "IO": 2, "IMU": 3, "LIDAR": 4, "PERCEPT": 5, "MISSION": 6, "TELEM": 7}
+WARMUP_S = 10.0                  # robot boot, sensor start-up, WiFi join: not counted (as on the robot)
+STALE_IMU_US = 50000             # timing::stale_imu_us
+STALE_OBSTACLE_US = 200000       # timing::stale_obstacle_summary_us
+RED, GREEN, RESET = "\033[1;31m", "\033[32m", "\033[0m"
 SONARS = ["F", "FL", "FR", "L", "R"]
 DEVICES = {0: "lidar", 1: "imu", 2: "sonar_f", 3: "sonar_fl", 4: "sonar_fr", 5: "sonar_l", 6: "sonar_r", 7: "line",
            8: "colour", 9: "motors", 10: "encoders", 11: "arm", 12: "expander", 13: "pixels"}
@@ -60,6 +77,9 @@ class Telemetry:
         self.lock = threading.Lock()
         self.ctrl = deque(maxlen=2000)       # (t_s, fields dict), ~20 s at 100 Hz
         self.stats = {}                      # source name -> latest loop_stats dict
+        self.worst = {}                      # source name -> worst since start (exec, period, late total, age)
+        self.cpu = None                      # latest cpu dict
+        self.idle_min = [1000, 1000]         # per core, 0.1 % units, after warm-up
         self.texts = deque(maxlen=8)
         self.dir_lat = deque(maxlen=200)     # recent dir handshake latencies (us)
         self.dir_fail = 0
@@ -127,6 +147,19 @@ class Telemetry:
             self.ctrl.append((t_s, d))
         elif name == "loop_stats":
             self.stats[src] = d
+            if t_s >= WARMUP_S:
+                w = self.worst.setdefault(src, {"exec": 0, "period": 0, "late": 0, "age": 0, "extra": 0})
+                w["exec"] = max(w["exec"], d["max_exec_us"])
+                w["period"] = max(w["period"], d["max_period_us"])
+                w["late"] += d["late_count"]
+                w["age"] = max(w["age"], d["max_age_us"])
+                w["extra"] = max(w["extra"], d["extra"])
+        elif name == "cpu":
+            self.cpu = d
+            if t_s >= WARMUP_S:
+                self.idle_min = [min(self.idle_min[0], d["idle0"]), min(self.idle_min[1], d["idle1"])]
+                self.ctrl_wake_worst = max(getattr(self, "ctrl_wake_worst", 0), d["ctrl_wake_max_us"])
+                self.ctrl_isr_worst = max(getattr(self, "ctrl_isr_worst", 0), d["ctrl_isr_late_max_us"])
         elif name == "dir_event":
             self.dir_lat.append(d["latency_us"])
             if not d["ok"]:
@@ -151,44 +184,83 @@ class Telemetry:
         elif name == "device_health":
             self.health[DEVICES.get(d["dev_id"], str(d["dev_id"]))] = d
 
-    def summary(self):
+    def timing_rows(self):
+        """[(text, state)] state: "ok" / "bad" / "" (header, no data). Worst values are after the warm-up."""
+        with self.lock:
+            rows = [("TASK     CORE PRIO   DESIGN    NOW     WORST     LIMIT  LATE    EXEC    CPU  STATUS", "")]
+            for name, core, prio, design, limit in SCHEDULE:
+                w = self.worst.get(name)
+                if w is None:
+                    rows.append((f"{name:8s}  {core}   {prio:2d}  {design/1000:5.1f} ms   (warming up / no data)", ""))
+                    continue
+                bad = w["late"] > 0 or w["period"] > limit
+                cpu = self.cpu[f"task{TASK_IDX[name]}"] / 10.0 if self.cpu else 0.0
+                now_p = self.stats.get(name, {}).get("max_period_us", 0)
+                rows.append((f"{name:8s}  {core}   {prio:2d}  {design/1000:5.1f} ms {now_p/1000:5.1f} ms "
+                             f"{w['period']/1000:6.1f} ms "
+                             f"{limit/1000:6.1f} ms {w['late']:5d} {w['exec']/1000:5.1f} ms {cpu:5.1f}%  "
+                             f"{'BAD' if bad else 'OK'}", "bad" if bad else "ok"))
+            if self.cpu:
+                c, m = self.cpu, self.idle_min
+                low = m[0] < 200 or m[1] < 200
+                rows.append((f"CPU idle  core0 {c['idle0']/10:.0f}% (min {m[0]/10:.0f}%)   core1 {c['idle1']/10:.0f}% "
+                             f"(min {m[1]/10:.0f}%)   {'LOW' if low else 'OK'}", "bad" if low else "ok"))
+            if self.cpu:
+                c = self.cpu
+                wake = getattr(self, "ctrl_wake_worst", 0)
+                isr = getattr(self, "ctrl_isr_worst", 0)
+                bad = wake > 100 or isr > 100 or c["ctrl_overruns"] or c["ctrl_timer_misses"] or c["psram_stack_mask"]
+                rows.append((f"CTRL WAKE isr late worst {isr} us  isr->task now {c['ctrl_wake_max_us']} us worst {wake} us (limit 100)  "
+                             f"overruns {c['ctrl_overruns']}  misses {c['ctrl_timer_misses']}  "
+                             f"psram stacks {c['psram_stack_mask']:#x}   {'BAD' if bad else 'OK'}",
+                             "bad" if bad else "ok"))
+            ctrl = self.worst.get("CTRL")
+            if ctrl:
+                bad = ctrl["age"] > STALE_IMU_US or ctrl["extra"] > STALE_OBSTACLE_US
+                rows.append((f"DATA AGE  imu->CTRL {ctrl['age']/1000:.0f} ms (limit {STALE_IMU_US//1000})   "
+                             f"lidar->CTRL {ctrl['extra']/1000:.0f} ms (limit {STALE_OBSTACLE_US//1000})   "
+                             f"{'BAD' if bad else 'OK'}", "bad" if bad else "ok"))
+            return rows
+
+    def readings(self):
         with self.lock:
             now = time.monotonic()
             rate = sum(1 for t in self.rate_hist if now - t < 1.0)
             total = self.frames + self.lost
             loss = 100.0 * self.lost / total if total else 0.0
             link = "receiving" if now - self.last_rx < 1.0 else ("waiting for robot" if self.robot is None else "no data")
-            lines = [f"link {link} | robot {self.robot or '?'} | {rate} frames/s | lost {self.lost} ({loss:.2f}%) "
-                     f"| robot-side dropped {self.robot_dropped}"]
-            for src in ("CTRL", "IO", "TELEM"):
-                s = self.stats.get(src)
-                if s:
-                    extra = (f"  rssi {s['rssi_dbm']} dBm  send fail {s['send_fail']}" if src == "TELEM" else "")
-                    lines.append(f"{src:5s} exec max {s['max_exec_us']:5d} us  jitter max {s['max_jitter_us']:5d} us  "
-                                 f"late {s['late_count']}  stack free {s['stack_free_bytes']}{extra}")
+            out = [f"link {link} | robot {self.robot or '?'} | {rate} frames/s | lost {loss:.1f}%"]
+            st = self.stats
+            ctrl = self.ctrl[-1][1] if self.ctrl else None
+            if "IMU" in st:
+                yaw = f"yaw {ctrl['yaw_rad'] * 57.2958:7.1f} deg  " if ctrl else ""
+                out.append(f"IMU     {yaw}{st['IMU']['items']} samples/s  max gap {st['IMU']['extra']/1000:.0f} ms")
+            if "LIDAR" in st:
+                out.append(f"LIDAR   {st['LIDAR']['extra']/10:.1f} rpm  {st['LIDAR']['items']} sectors/s")
+            parts = []
+            for i, ss in self.sonar_stats.items():
+                parts.append(f"{SONARS[i]} " + ("--  " if ss["last"] is None else f"{ss['last']:.2f}"))
+            if any(ss["n"] for ss in self.sonar_stats.values()):
+                out.append("SONAR   " + "  ".join(parts) + "   (m, -- = nothing within 0.30 m)")
+            if ctrl:
+                out.append(f"WHEELS  L {ctrl['meas_left_mps']:+.2f} R {ctrl['meas_right_mps']:+.2f} m/s   "
+                           f"duty L {ctrl['duty_left']:+.2f} R {ctrl['duty_right']:+.2f}")
             if self.dir_lat:
                 lat = sorted(self.dir_lat)
-                lines.append(f"dir handshakes: {len(lat)} recent, median {lat[len(lat)//2]} us, "
-                             f"worst {lat[-1]} us (limit 20000), failed {self.dir_fail}")
-            if any(st["n"] for st in self.sonar_stats.values()):
-                parts = []
-                for i, st in self.sonar_stats.items():
-                    rng = "  -- " if st["last"] is None else f"{st['last']:.2f}m"
-                    iv = sorted(st["iv"])
-                    gap = f"{iv[len(iv)//2]/1000:.0f}/{iv[-1]/1000:.0f}ms" if iv else "-"
-                    bad = ((f" ne{st['no_echo']}" if st["no_echo"] else "") + (f" STUCK{st['stuck']}" if st["stuck"] else "")
-                           + (f" NORESP{st['err']}" if st["err"] else ""))
-                    if st["rise"]:
-                        bad += f" rise<={max(st['rise'])}us"
-                    if st["gap"]:
-                        bad += f" pinggap>={min(st['gap'])/1000:.1f}ms"
-                    parts.append(f"{SONARS[i]} {rng} gap {gap}{bad}")
-                lines.append("sonar: " + " | ".join(parts) + f" | step max {self.sonar_step_max} us")
-            if self.health:
-                lines.append("devices: " + "  ".join(
-                    f"{n} {HEALTH.get(h['state'], h['state'])}" + (f" (err {h['error_count']})" if h["error_count"] else "")
-                    for n, h in sorted(self.health.items())))
-            return "\n".join(lines)
+                out.append(f"DIR     handshake median {lat[len(lat)//2]/1000:.1f} ms, worst {lat[-1]/1000:.1f} ms "
+                           f"(limit 20), failed {self.dir_fail}")
+            bad = [f"{n} {HEALTH.get(h['state'], h['state'])}" for n, h in sorted(self.health.items()) if h["state"]]
+            if bad:
+                out.append("DEVICES " + "  ".join(bad))
+            out += list(self.texts)[-3:]
+            return out
+
+    def summary(self):
+        """Console version (--no-plot): timing table with red/green, then readings."""
+        lines = []
+        for text, state in self.timing_rows():
+            lines.append((RED + text + RESET) if state == "bad" else (GREEN + text + RESET) if state == "ok" else text)
+        return "\n".join(lines + [""] + self.readings())
 
     def flush(self):
         # Once a second, so a killed window or a crash loses at most ~1 s of log.
@@ -234,59 +306,65 @@ def run_plot(tel, sonar_max_m):
     import matplotlib.pyplot as plt
     from matplotlib.animation import FuncAnimation
 
-    fig, (ax_w, ax_d, ax_s, ax_t) = plt.subplots(4, 1, figsize=(11, 11),
-                                                 gridspec_kw={"height_ratios": [2.5, 2, 2, 1.6]})
+    fig = plt.figure(figsize=(15, 8))
+    gs = fig.add_gridspec(2, 2, width_ratios=[1.35, 1], height_ratios=[1.1, 1])
+    ax_tab = fig.add_subplot(gs[0, 0])
+    ax_read = fig.add_subplot(gs[1, 0])
+    ax_s = fig.add_subplot(gs[0, 1])
+    ax_w = fig.add_subplot(gs[1, 1])
+    fig.canvas.manager.set_window_title("PeraBot real-time bench")
+    for ax in (ax_tab, ax_read):
+        ax.axis("off")
+    ax_tab.set_title(f"TIMING  (NOW = last second, WORST = since the first {WARMUP_S:.0f} s; red = was late)", fontsize=10,
+                     loc="left")
+    ax_read.set_title("READINGS", fontsize=10, loc="left")
+    n_rows = 1 + len(SCHEDULE) + 3
+    row_txt = [ax_tab.text(0, 1 - i / n_rows, "", va="top", family="monospace", fontsize=9) for i in range(n_rows)]
+    read_txt = ax_read.text(0, 1, "", va="top", family="monospace", fontsize=9)
+
     sonar_lines = [ax_s.plot([], [], ".-", ms=3, lw=0.8, label=n)[0] for n in SONARS]
     ax_s.set_ylabel("sonar range (m)", fontsize=8)
     ax_s.set_ylim(0, sonar_max_m)
     ax_s.legend(loc="upper left", fontsize=7, ncol=5)
     ax_s.grid(alpha=0.3)
-    fig.canvas.manager.set_window_title("PeraBot telemetry")
-    # target_* = whatever the bench commands (speed, or duty in open-loop benches): plotted with duty.
-    panels = (
-        (ax_w, "measured wheel speed (m/s)", (("meas_left_mps", "C0", "-"), ("meas_right_mps", "C3", "-"))),
-        (ax_d, "duty: applied (solid) / target (dashed)", (
-            ("duty_left", "C0", "-"), ("target_left_mps", "C0", "--"),
-            ("duty_right", "C3", "-"), ("target_right_mps", "C3", "--"))),
-    )
-    groups = []
-    for ax, label, keys in panels:
-        lns = {k: ax.plot([], [], label=k, color=c, ls=ls, lw=1.4 if ls == "-" else 1)[0] for k, c, ls in keys}
-        ax.set_ylabel(label, fontsize=8)
-        ax.legend(loc="upper left", fontsize=7)
-        ax.grid(alpha=0.3)
-        groups.append((ax, lns))
-    ax_d.set_xlabel("robot time (s)")
-    lines = {k: ln for _, lns in groups for k, ln in lns.items()}
-    ax_t.axis("off")
-    text = ax_t.text(0, 1, "", va="top", family="monospace", fontsize=9)
+    wheel = {k: ax_w.plot([], [], label=k, color=c)[0] for k, c in (("meas_left_mps", "C0"), ("meas_right_mps", "C3"))}
+    ax_w.set_ylabel("wheel speed (m/s)", fontsize=8)
+    ax_w.set_xlabel("robot time (s)")
+    ax_w.legend(loc="upper left", fontsize=7)
+    ax_w.grid(alpha=0.3)
 
     def update(_):
+        rows = tel.timing_rows()
+        for i, t in enumerate(row_txt):
+            if i < len(rows):
+                text, state = rows[i]
+                t.set_text(text)
+                t.set_color("red" if state == "bad" else "green" if state == "ok" else "black")
+                t.set_fontweight("bold" if state == "bad" or i == 0 else "normal")
+            else:
+                t.set_text("")
+        read_txt.set_text("\n".join(tel.readings()))
         with tel.lock:
             pts = list(tel.ctrl)
-            msgs = list(tel.texts)
             son = list(tel.sonar)
         if son:
             t_end = son[-1][0]
             for i, ln in enumerate(sonar_lines):
-                xs = [p[0] for p in son if p[1] == i]
-                ys = [p[2] if p[2] is not None else float("nan") for p in son if p[1] == i]
-                ln.set_data(xs, ys)
+                ln.set_data([p[0] for p in son if p[1] == i],
+                            [p[2] if p[2] is not None else float("nan") for p in son if p[1] == i])
             ax_s.set_xlim(max(son[0][0], t_end - 10.0), t_end + 0.1)
         if pts:
             t = [p[0] for p in pts]
-            for ax, lns in groups:
-                for k, ln in lns.items():
-                    ln.set_data(t, [p[1][k] for p in pts])
-                ax.set_xlim(max(t[0], t[-1] - 10.0), t[-1] + 0.1)
-                vals = [p[1][k] for p in pts for k in lns]
-                lo, hi = min(vals), max(vals)
-                pad = max(0.05, 0.1 * (hi - lo))
-                ax.set_ylim(lo - pad, hi + pad)
-        text.set_text(tel.summary() + ("\n" + "\n".join(msgs[-3:]) if msgs else ""))
-        return list(lines.values()) + sonar_lines + [text]
+            for k, ln in wheel.items():
+                ln.set_data(t, [p[1][k] for p in pts])
+            ax_w.set_xlim(max(t[0], t[-1] - 10.0), t[-1] + 0.1)
+            vals = [p[1][k] for p in pts for k in wheel]
+            lo, hi = min(vals), max(vals)
+            pad = max(0.05, 0.1 * (hi - lo))
+            ax_w.set_ylim(lo - pad, hi + pad)
+        return row_txt + [read_txt] + sonar_lines + list(wheel.values())
 
-    _anim = FuncAnimation(fig, update, interval=100, blit=False, cache_frame_data=False)
+    _anim = FuncAnimation(fig, update, interval=250, blit=False, cache_frame_data=False)
     plt.tight_layout()
     plt.show()
 
@@ -297,7 +375,7 @@ def main():
     ap.add_argument("--no-plot", action="store_true", help="print a status line per second instead of plotting")
     ap.add_argument("--logs", default="telem_logs", help="log folder (default telem_logs/)")
     ap.add_argument("--sonar-max", type=float, default=0.6, metavar="M",
-                    help="sonar plot top in metres (default 0.6; the driver reports up to 1.5)")
+                    help="sonar plot top in metres (default 0.6; the driver reports up to 0.30)")
     args = ap.parse_args()
 
     log_dir = os.path.join(args.logs, time.strftime("%Y%m%d_%H%M%S"))
@@ -314,9 +392,10 @@ def main():
     th.start()
     try:
         if args.no_plot:
+            os.system("")                          # enables ANSI colours in the Windows console
             while True:
                 time.sleep(1.0)
-                print(tel.summary(), flush=True)
+                print("\033[2J\033[H" + tel.summary(), flush=True)
         else:
             run_plot(tel, args.sonar_max)
     except KeyboardInterrupt:

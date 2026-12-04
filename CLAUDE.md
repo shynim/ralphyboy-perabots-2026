@@ -35,13 +35,15 @@ The design source is the "PeraBots Robot Software Architecture" doc plus arch.md
 ```
 CMakeLists.txt        EXTRA_COMPONENT_DIRS: config core perabot_hal drivers perception
                       (estimation control planning mission system are commented out)
-main/main.cpp         the CURRENT bench under test (now: L2 Trial 1 IO bench step 2 = step 1 + 5 sonars in SENSOR_IO,
-                      one ping at a time >= 49 ms apart (~50 ms slots) F,L,R,F,FL,FR, max range 0.30 m. Next steps add IMU, then LiDAR, at Trial 1 rates). Workflow: develop a bench in
+main/main.cpp         the CURRENT bench under test (now: L2 Trial 1 real-time bench step 3 = all Trial 1 tasks: CTRL, SENSOR_IO, IMU, LIDAR,
+                      fake PERCEPT/MISSION, TELEM with CPU % per task; step 2 = step 1 + 5 sonars in SENSOR_IO,
+                      one ping at a time >= 49 ms apart (~50 ms slots) F,L,R,F,FL,FR, max range 0.30 m). Workflow: develop a bench in
                       main/, once it passes copy it to apps/<name>/main/main.cpp.
 apps/<name>/          standalone IDF projects using ../../components + root sdkconfig.defaults:
                       l0_boot_expander, l1_imu_bench, l1_lidar_bench, l1_motors_encoders (PASSED 3 Dec;
                       l1_telem_bench (WiFi telemetry, PASSED 3 Dec: CTRL late 0, ~0.2% frame loss);
                       l2_t1_io_motors (step 1, PASSED 4 Dec: dir handshake ~1 ms, CTRL late 0 with WiFi);
+                      l2_t1_io_sonars (step 2, PASSED 4 Dec: 5 sonars, 0.30 m, ~50 ms ping gap);
                       ultrasonic bench was never committed)
 tools/lidar_radar.py  live LiDAR radar plot for l1_lidar_bench radar mode
 tools/telem_rx.py     WiFi telemetry viewer/logger (beacon discovery, live plot, CSVs in telem_logs/)

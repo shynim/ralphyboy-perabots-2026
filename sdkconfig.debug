@@ -13,7 +13,8 @@ CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
 # lwIP below every robot task (default 18 ties with LIDAR); TELEM is 2.
 CONFIG_LWIP_TCPIP_TASK_PRIO=3
 
-# WiFi/lwIP buffers in PSRAM to keep internal RAM for the robot; no WiFi NVS (credentials come from here).
+# WiFi/lwIP buffers stay in internal RAM: in PSRAM every packet adds traffic on the flash/PSRAM bus that
+# core 1 (CTRL) also fetches code through. No WiFi NVS (credentials come from here).
 CONFIG_SPIRAM_USE_MALLOC=y
-CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=n
 CONFIG_ESP_WIFI_NVS_ENABLED=n
