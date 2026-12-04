@@ -35,19 +35,19 @@ int main() {
     assert(inflated.grid[static_cast<size_t>(hit_r + 2) * 49u + static_cast<size_t>(hit_c)] ==
            static_cast<uint8_t>(cell_state::cell_occupied));
 
-    // Obstacle summary with front sonar at 0.35 m
+    // Obstacle summary with front sonar at 0.25 m (inside the 0.30 m sonar range)
     sonar_sample sonars[5]{};
     sonars[0].timestamp_us = 1000ull;
     sonars[0].seq = 1u;
     sonars[0].status = sample_status::ok;
     sonars[0].sensor_id = 0u;
-    sonars[0].range_m = 0.35f;
+    sonars[0].range_m = 0.25f;
 
     lidar_sector sec{};
     sec.point_count = 0u;
     const obstacle_summary sum = build_obstacle_summary(&sec, sonars, 1000ull, 1u);
     assert(sum.sector_valid[0]);
-    assert(sum.min_front_range_m > 0.34f && sum.min_front_range_m < 0.36f);
+    assert(sum.min_front_range_m > 0.24f && sum.min_front_range_m < 0.26f);
 
     std::cout << "occupancy PC test PASSED\n";
     return 0;

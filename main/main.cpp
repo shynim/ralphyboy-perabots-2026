@@ -1,13 +1,17 @@
-// L2 Trial 1 IO bench, step 1: real motors + encoders + expander under a Trial-1-like load, with WiFi telemetry.
+// L2 Trial 1 IO bench, step 2: step 1 (real motors + encoders + expander, Trial-1-like motion) plus the
+// 5 real sonars on their Trial 1 schedule, with WiFi telemetry.
 // WHEELS OFF THE GROUND. ABORT (GPIO0) stops everything.
 //
 // CTRL (core 1, 5 ms, prio 20): real encoders -> fake planning/control (~300 us busy, stands in for the
 //   estimator/planner/PI) -> real motor_driver -> PWM; posts dir_request and wakes SENSOR_IO.
 //   Motion repeats every 10 s like Trial 1: cruise with steering, stop, spin in place, stop, back up, stop.
 // SENSOR_IO (core 0, prio 20): sole I2C owner: dir_request -> port B -> dir_applied, STBY,
-//   50 Hz button poll (stand-in for the ui driver), expander readback/recovery every 100 ms.
+//   sonar slots (one ping at a time, >= 49 ms apart (~50 ms) so the last ping's sound has faded: F, L, R, F, FL, FR
+//   ~300 ms cycle; max range 0.30 m; trigger via expander port A, echo width from MCPWM capture ticks; only the
+//   pinged sensor's echo is listened to), 50 Hz button poll (stand-in for the ui driver),
+//   expander readback/recovery every 100 ms.
 // TELEM (core 0, prio 2): WiFi frames to tools/telem_rx.py + one UART line per task per second.
-// Next steps add the real sonars, IMU and LiDAR tasks here at their Trial 1 rates.
+// Next steps add the real IMU and LiDAR tasks here at their Trial 1 rates.
 
 #include <atomic>
 #include <cinttypes>
@@ -23,6 +27,7 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
+#include "capture.h"
 #include "clock.h"
 #include "encoders.h"
 #include "expander.h"
@@ -32,6 +37,7 @@
 #include "pcnt.h"
 #include "pins.h"
 #include "pwm.h"
+#include "sonar.h"
 #include "telem.h"
 #include "timing.h"
 #include "tuning.h"
@@ -48,6 +54,7 @@ namespace hal = perabot::hal;
 namespace drivers = perabot::drivers;
 
 constexpr const char* k_tag = "l2_t1_io";
+constexpr size_t k_sonars = perabot::config::geometry::sonar_count;
 constexpr uint32_t k_ctrl_period_ms = 5u;
 constexpr uint32_t k_io_wait_ms = 5u;              // SENSOR_IO also wakes on its own every 5 ms
 constexpr uint64_t k_ctrl_work_us = 300ull;        // stand-in for estimator + planner + PI
@@ -113,6 +120,8 @@ hal::EspPcntCounter s_pcnt_right;
 drivers::expander_driver s_expander;
 drivers::motor_driver s_motors;
 drivers::encoders_driver s_encoders;
+hal::EspCaptureTimer s_echo[k_sonars];
+drivers::sonar_array_driver s_sonars;
 
 core::mailbox<core::dir_request> s_dir_req;
 core::mailbox<core::dir_applied> s_dir_applied;
@@ -287,6 +296,9 @@ void sensor_io_task(void*) {
     uint64_t prev_us = s_clock.now_us();
     uint64_t last_btn_us = 0ull;
     uint8_t last_buttons = 0xFFu;
+    uint32_t sonar_seen_seq[k_sonars]{};
+    uint64_t sonar_last_ts[k_sonars]{};
+    uint32_t sonar_step_max_us = 0u;
     loop_window win{};
     win.window_start_us = prev_us;
 
@@ -333,11 +345,44 @@ void sensor_io_task(void*) {
             }
         }
 
+        // Sonars: the driver starts a new 20 ms slot when one is due (trigger = expander writes) and
+        // collects the previous echo, which the MCPWM capture hardware timed.
+        const uint64_t s0 = s_clock.now_us();
+        s_sonars.step(now_us);
+        const uint32_t step_us = static_cast<uint32_t>(s_clock.now_us() - s0);
+        if (step_us > sonar_step_max_us) sonar_step_max_us = step_us;
+        for (uint8_t id = 0u; id < k_sonars; ++id) {
+            const core::sonar_sample smp = s_sonars.latest(id);
+            if (smp.seq == sonar_seen_seq[id]) continue;
+            sonar_seen_seq[id] = smp.seq;
+            core::telem_sonar_sample rec{};
+            rec.sensor_id = id;
+            rec.status = static_cast<uint8_t>(smp.status);
+            rec.no_echo = smp.no_echo ? 1u : 0u;
+            rec.stuck = smp.stuck ? 1u : 0u;
+            rec.range_m = smp.range_m;
+            rec.seq = smp.seq;
+            rec.interval_us = (sonar_last_ts[id] > 0ull && smp.timestamp_us > sonar_last_ts[id])
+                                  ? static_cast<uint32_t>(smp.timestamp_us - sonar_last_ts[id])
+                                  : 0u;
+            rec.age_us = (now_us > smp.timestamp_us) ? static_cast<uint32_t>(now_us - smp.timestamp_us) : 0u;
+            rec.step_max_us = sonar_step_max_us;
+            const drivers::sonar_array_driver::ping_debug dbg = s_sonars.debug_info(id);
+            rec.rise_delay_us = dbg.rise_delay_us;
+            rec.ping_gap_us = dbg.ping_gap_us;
+            sonar_last_ts[id] = smp.timestamp_us;
+            sonar_step_max_us = 0u;
+            (void)s_ch_io.push(now_us, core::telem_record_type::sonar_sample, &rec, sizeof(rec));
+        }
+
         s_expander.step(now_us);
 
         win.record(period_us, k_io_wait_ms * 1000ull, k_io_late_us, s_clock.now_us() - now_us, true);
         if (win.due(now_us)) {
             push_health(s_ch_io, now_us, s_expander.health());
+            for (uint8_t id = 0u; id < k_sonars; ++id) {
+                push_health(s_ch_io, now_us, s_sonars.health(id));
+            }
             win.publish(now_us, s_ch_io);
         }
     }
@@ -358,8 +403,56 @@ const char* device_name(uint8_t id) {
         case core::device_id::dev_motors: return "motors";
         case core::device_id::dev_encoders: return "encoders";
         case core::device_id::dev_expander: return "expander";
+        case core::device_id::dev_sonar_f: return "sonar F";
+        case core::device_id::dev_sonar_fl: return "sonar FL";
+        case core::device_id::dev_sonar_fr: return "sonar FR";
+        case core::device_id::dev_sonar_l: return "sonar L";
+        case core::device_id::dev_sonar_r: return "sonar R";
         default: return "device";
     }
+}
+
+// TELEM-only tally of sonar results, printed once a second (the per-ping records go over WiFi).
+struct sonar_tally {
+    float last_m = 0.0f;
+    uint32_t results = 0u;
+    uint32_t no_echo = 0u;
+    uint32_t stuck = 0u;
+    uint32_t no_resp = 0u;
+    uint32_t max_interval_us = 0u;
+    uint32_t step_max_us = 0u;
+    uint32_t max_rise_us = 0u;
+    uint32_t min_gap_us = 0u;  // 0 = none seen yet
+};
+sonar_tally s_sonar_tally[k_sonars];
+
+void print_sonar_summary() {
+    static constexpr const char* k_names[k_sonars] = {"F", "FL", "FR", "L", "R"};
+    uint32_t step_max = 0u;
+    uint32_t rise_max = 0u;
+    uint32_t gap_min = 0u;
+    for (const sonar_tally& t : s_sonar_tally) {
+        if (t.max_rise_us > rise_max) rise_max = t.max_rise_us;
+        if (t.min_gap_us > 0u && (gap_min == 0u || t.min_gap_us < gap_min)) gap_min = t.min_gap_us;
+    }
+    std::printf("SONAR");
+    for (size_t i = 0u; i < k_sonars; ++i) {
+        sonar_tally& t = s_sonar_tally[i];
+        if (t.results > 0u && t.no_echo == t.results) {
+            std::printf("  %-2s  --  ", k_names[i]);
+        } else {
+            std::printf("  %-2s %4.2fm", k_names[i], t.last_m);
+        }
+        std::printf(" %" PRIu32 "/s", t.results);
+        if (t.no_echo > 0u) std::printf(" noecho %" PRIu32, t.no_echo);
+        if (t.stuck > 0u) std::printf(" STUCK %" PRIu32, t.stuck);
+        if (t.no_resp > 0u) std::printf(" NORESP %" PRIu32, t.no_resp);
+        std::printf(" every<=%" PRIu32 "ms", t.max_interval_us / 1000u);
+        if (t.step_max_us > step_max) step_max = t.step_max_us;
+        t = sonar_tally{};
+    }
+    std::printf("  | step max %" PRIu32 " us  rise max %" PRIu32 " us  ping gap min %" PRIu32 ".%01" PRIu32 " ms\n",
+                step_max, rise_max, gap_min / 1000u, (gap_min % 1000u) / 100u);
 }
 
 // UART copy of the slow records, so the bench is readable with no PC tool too.
@@ -379,6 +472,31 @@ void print_record(const core::log_record& rec) {
                             st.rssi_dbm, st.frames_sent, st.send_fail);
             }
             std::printf("\n");
+            if (rec.source_id == static_cast<uint8_t>(core::task_id::task_telem)) {
+                print_sonar_summary();
+            }
+            break;
+        }
+        case core::telem_record_type::sonar_sample: {
+            core::telem_sonar_sample smp{};
+            std::memcpy(&smp, rec.payload, sizeof(smp));
+            if (smp.sensor_id < k_sonars) {
+                sonar_tally& t = s_sonar_tally[smp.sensor_id];
+                ++t.results;
+                if (smp.no_echo) {
+                    ++t.no_echo;
+                } else {
+                    t.last_m = smp.range_m;
+                }
+                if (smp.stuck) ++t.stuck;
+                if (smp.status == static_cast<uint8_t>(core::sample_status::error)) ++t.no_resp;
+                if (smp.interval_us > t.max_interval_us) t.max_interval_us = smp.interval_us;
+                if (smp.step_max_us > t.step_max_us) t.step_max_us = smp.step_max_us;
+                if (smp.rise_delay_us > t.max_rise_us) t.max_rise_us = smp.rise_delay_us;
+                if (smp.ping_gap_us > 0u && (t.min_gap_us == 0u || smp.ping_gap_us < t.min_gap_us)) {
+                    t.min_gap_us = smp.ping_gap_us;
+                }
+            }
             break;
         }
         case core::telem_record_type::device_health: {
@@ -494,6 +612,22 @@ bool init_hardware() {
         s_pcnt_left.init(pins::pcnt_unit_left, pins::enc_left_a_gpio, pins::enc_left_b_gpio, k_glitch_filter_ns) &&
         s_pcnt_right.init(pins::pcnt_unit_right, pins::enc_right_a_gpio, pins::enc_right_b_gpio, k_glitch_filter_ns);
 
+    // Echo pins in sonar id order (geometry::sonar_poses): F, FL, FR, L, R.
+    static constexpr int k_echo_gpio[k_sonars] = {pins::sonar_echo_front_gpio, pins::sonar_echo_fl_gpio,
+                                                  pins::sonar_echo_fr_gpio, pins::sonar_echo_left_gpio,
+                                                  pins::sonar_echo_right_gpio};
+    bool echo_ok = true;
+    perabot::hal::edge_timer* echo_ptrs[k_sonars]{};
+    for (size_t i = 0u; i < k_sonars; ++i) {
+        echo_ok = s_echo[i].init_capture(static_cast<int>(i), k_echo_gpio[i], true) && echo_ok;
+        echo_ptrs[i] = &s_echo[i];
+    }
+    // Driver default schedule = Trial 1 order F, L, R, F, FL, FR, >= 49 ms between any two pings.
+    const bool sonar_ok = exp_ok && echo_ok && s_sonars.init(&s_expander, echo_ptrs, nullptr);
+    ESP_LOGI(k_tag, "sonar: max %.2f m, ping gap >= %u us, echo capture timer %u Hz",
+             static_cast<double>(tuning::sonar_max_range_m), static_cast<unsigned>(timing::sonar_ping_gap_min_us),
+             static_cast<unsigned>(s_echo[0].resolution_hz()));
+
     const bool motors_ok = pwm_ok && s_motors.init(&s_pwm_left, &s_pwm_right, &s_dir_req, &s_dir_applied);
     const bool enc_ok = pcnt_ok && s_encoders.init(&s_pcnt_left, &s_pcnt_right, nullptr);
     if (motors_ok) {
@@ -501,9 +635,9 @@ bool init_hardware() {
         s_motors.set_slew_limit(tuning::motor_slew_volts_per_s / tuning::motor_rail_volts);
     }
 
-    ESP_LOGI(k_tag, "init: abort=%d i2c=%d expander=%d pwm=%d pcnt=%d motors=%d encoders=%d", abort_ok, i2c_ok,
-             exp_ok, pwm_ok, pcnt_ok, motors_ok, enc_ok);
-    return abort_ok && exp_ok && motors_ok && enc_ok;
+    ESP_LOGI(k_tag, "init: abort=%d i2c=%d expander=%d pwm=%d pcnt=%d motors=%d encoders=%d sonar=%d", abort_ok,
+             i2c_ok, exp_ok, pwm_ok, pcnt_ok, motors_ok, enc_ok, sonar_ok);
+    return abort_ok && exp_ok && motors_ok && enc_ok && sonar_ok;
 }
 
 }  // namespace
@@ -515,6 +649,7 @@ extern "C" void app_main(void) {
     vTaskDelay(pdMS_TO_TICKS(300));
     if (!init_hardware()) {
         s_motors.safe();
+        s_sonars.safe();
         s_expander.safe();
         ESP_LOGE(k_tag, "init failed: nothing will move. Check wiring and the line above.");
         return;

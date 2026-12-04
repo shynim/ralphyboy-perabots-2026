@@ -41,7 +41,19 @@ public:
     void inject_test_pulse(uint64_t rise_us, uint64_t fall_us, bool is_high_now);
     void inject_test_fall(uint64_t fall_us);
 
+    // Called from the MCPWM capture ISR (IRAM). ticks = hardware-latched capture timer value,
+    // so the pulse width is exact no matter how late the ISR runs; isr_us only dates the pulse.
+    void on_hw_edge(bool rising, uint32_t ticks, uint64_t isr_us) noexcept;
+    uint32_t resolution_hz() const noexcept { return res_hz_; }
+    void set_test_resolution_hz(uint32_t hz) noexcept;  // host tests only
+
 private:
+    void set_resolution(uint32_t hz) noexcept;
+
+    uint32_t res_hz_ = 1000000u;
+    uint64_t us_per_tick_q32_ = 1ull << 32;  // 1e6 / res_hz in Q32 fixed point: no division in the ISR
+    uint32_t max_width_ticks_ = 100000u;     // 100 ms cap, keeps the Q32 product inside 64 bits
+    uint32_t rise_ticks_ = 0u;
     bool initialized_ = false;
     bool armed_ = false;
     bool capture_mode_ = true;

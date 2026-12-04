@@ -35,9 +35,8 @@ The design source is the "PeraBots Robot Software Architecture" doc plus arch.md
 ```
 CMakeLists.txt        EXTRA_COMPONENT_DIRS: config core perabot_hal drivers perception
                       (estimation control planning mission system are commented out)
-main/main.cpp         the CURRENT bench under test (now: L2 Trial 1 IO bench step 1: fake-planning CTRL drives real
-                      motors+encoders in a 10 s Trial-1-like cycle, real SENSOR_IO expander/dir/50 Hz buttons, WiFi
-                      telem. Next steps add sonars, IMU, LiDAR one at a time at Trial 1 rates). Workflow: develop a bench in
+main/main.cpp         the CURRENT bench under test (now: L2 Trial 1 IO bench step 2 = step 1 + 5 sonars in SENSOR_IO,
+                      one ping at a time >= 49 ms apart (~50 ms slots) F,L,R,F,FL,FR, max range 0.30 m. Next steps add IMU, then LiDAR, at Trial 1 rates). Workflow: develop a bench in
                       main/, once it passes copy it to apps/<name>/main/main.cpp.
 apps/<name>/          standalone IDF projects using ../../components + root sdkconfig.defaults:
                       l0_boot_expander, l1_imu_bench, l1_lidar_bench, l1_motors_encoders (PASSED 3 Dec;
@@ -46,6 +45,7 @@ apps/<name>/          standalone IDF projects using ../../components + root sdkc
                       ultrasonic bench was never committed)
 tools/lidar_radar.py  live LiDAR radar plot for l1_lidar_bench radar mode
 tools/telem_rx.py     WiFi telemetry viewer/logger (beacon discovery, live plot, CSVs in telem_logs/)
+tools/debug.ps1       debug (WiFi) build/flash/monitor wrapper; refuses to flash if WiFi is not in the build
 components/
   config/include/     pins.h geometry.h tuning.h timing.h        (header-only)
   core/include/       types.h units.h mailbox.h triple_buffer.h spsc_ring.h crc.h telem.h (header-only)
@@ -57,7 +57,7 @@ components/
   control/            wheel_pi path_follower governor primitives (all in CMake)
   planning/           astar (REQUIRES perception)
 host_test/            test_*.cpp (+ committed .exe): astar deskew drivers_trial1 est_percept_plan governor
-                      telem hal_3b hal_3c hal_clock_nvs occupancy path_follower pose_estimator
+                      telem capture sonar hal_3b hal_3c hal_clock_nvs occupancy path_follower pose_estimator
                       pose_history primitives scan_assembler trial1_e2e wheel_pi
 ```
 **Not written yet:** drivers `line colour pixels arm ui`; perception `wall_fit tiles`; planning `maze_model explorer turns board_solver line_graph`; all of `mission/` and `system/`; `apps/`; `tools/`; `host_test/CMakeLists.txt`.
@@ -86,6 +86,7 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
 - Host test `test_drivers_trial1` fails at the IMU yaw assert (line ~207) since the on-robot `imu.cpp` fix; encoder/motor parts pass.
 - Motors bench (3 Dec): TB6612 channel A drives the RIGHT motor, B the LEFT (wires unreachable) → handled in `pins.h`: `motor_pwm_left_gpio=21`, `mcp_left_in1/2_bit`=B4/B5, right = GPIO2 + B2/B3; `expander.h` uses `k_left_*`/`k_right_*` masks from pins; left encoder raw count is negative going forward → `geometry::encoder_sign_left = -1`, applied in `encoders_driver`. Deadband ≈0.06–0.07 duty both wheels, ~9,900 counts/s per unit duty, reversal 2 ticks, brake ~110 ms.
 - `EspPwmOutput` maps LEDC timer = channel % 4, so servo-lift ch 4 shares timer 0 with the left motor (50 Hz vs 20 kHz clash), and `set_duty` after `force_low_immediate` re-inits at a hard-coded 20 kHz. Fix before the arm bench.
-- WiFi debug telemetry is NOT in the arch doc (it only has TELEM over UART). Debug-only: `CONFIG_PERABOT_TELEM_WIFI` (perabot_hal/Kconfig) is set only by `sdkconfig.debug`, built in `build_debug/` with its own sdkconfig: `idf.py -B build_debug -D SDKCONFIG=build_debug/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.debug;sdkconfig.wifi" build`. Hotspot creds in git-ignored `sdkconfig.wifi`. The normal `build/` has zero WiFi code (checked with nm). WiFi components are always in perabot_hal PRIV_REQUIRES because IDF resolves REQUIRES before CONFIG_ values; the code is #if'd out. Robot can't use radio at the venue: final rehearsals use the normal build.
+- WiFi debug telemetry is NOT in the arch doc (it only has TELEM over UART). Debug-only: `CONFIG_PERABOT_TELEM_WIFI` (perabot_hal/Kconfig) is set only by `sdkconfig.debug`, built in `build_debug/` with its own sdkconfig via **`tools/debug.ps1`** (= `idf.py -B build_debug -D SDKCONFIG=build_debug/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.debug;sdkconfig.wifi" ...`, then checks `CONFIG_PERABOT_TELEM_WIFI 1` before flashing). idf.py does NOT cache SDKCONFIG/SDKCONFIG_DEFAULTS: a bare `idf.py -B build_debug flash` reconfigured build_debug from the root radio-free sdkconfig on 4 Dec. Hotspot creds in git-ignored `sdkconfig.wifi`. The normal `build/` has zero WiFi code (checked with nm). WiFi components are always in perabot_hal PRIV_REQUIRES because IDF resolves REQUIRES before CONFIG_ values; the code is #if'd out. Robot can't use radio at the venue: final rehearsals use the normal build.
 - Partition table: `partitions.csv` (CUSTOM, set in sdkconfig.defaults + sdkconfig since 3 Dec; before that IDF's 1 MB single-app+coredump table was used). 3 MB factory app.
+- Sonar echo width (4 Dec): `EspCaptureTimer::on_hw_edge` (IRAM) uses the MCPWM hardware-latched `cap_value` ticks at the driver-reported resolution (S3 capture timer runs at APB 80 MHz, the 1 MHz request is ignored), Q32 conversion, spinlock-guarded vs SENSOR_IO. Before, it used ISR time (WiFi latency = cm errors) and read 64-bit fields unlocked. QTR edge-IRQ path (`inject_test_fall`) is still unlocked/non-IRAM: fix when the line driver is written.
 - Bench tasks use `vTaskDelay`-style loops, not the GPTimer + notify the arch specifies (fine for benches; `system/` must use GPTimer).

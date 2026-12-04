@@ -44,6 +44,11 @@ TYPES = {
     5: ("device_health", struct.Struct("<2BH3I8I"),
         ["dev_id", "state", "reserved0", "error_count", "drop_count", "last_sample_age_us"] + [f"r{i}" for i in range(8)]),
 }
+TYPES[6] = ("sonar", struct.Struct("<4Bf4I6I"),
+            ["sensor_id", "status", "no_echo", "stuck", "range_m", "seq", "interval_us", "age_us", "step_max_us",
+             "rise_delay_us", "ping_gap_us"]
+            + [f"r{i}" for i in range(4)])
+SONARS = ["F", "FL", "FR", "L", "R"]
 DEVICES = {0: "lidar", 1: "imu", 2: "sonar_f", 3: "sonar_fl", 4: "sonar_fr", 5: "sonar_l", 6: "sonar_r", 7: "line",
            8: "colour", 9: "motors", 10: "encoders", 11: "arm", 12: "expander", 13: "pixels"}
 HEALTH = {0: "ok", 1: "DEGRADED", 2: "FAILED"}
@@ -59,6 +64,11 @@ class Telemetry:
         self.dir_lat = deque(maxlen=200)     # recent dir handshake latencies (us)
         self.dir_fail = 0
         self.health = {}                     # device name -> latest health dict
+        self.sonar = deque(maxlen=1500)      # (t_s, sensor_id, range_m or None)
+        self.sonar_stats = {i: {"n": 0, "no_echo": 0, "stuck": 0, "err": 0, "last": None, "iv": deque(maxlen=50),
+                                "rise": deque(maxlen=50), "gap": deque(maxlen=50)}
+                            for i in range(5)}
+        self.sonar_step_max = 0
         self.frames = 0
         self.lost = 0
         self.last_seq = None
@@ -121,6 +131,23 @@ class Telemetry:
             self.dir_lat.append(d["latency_us"])
             if not d["ok"]:
                 self.dir_fail += 1
+        elif name == "sonar":
+            sid = d["sensor_id"]
+            if sid in self.sonar_stats:
+                st = self.sonar_stats[sid]
+                st["n"] += 1
+                st["no_echo"] += d["no_echo"]
+                st["stuck"] += d["stuck"]
+                st["err"] += 1 if d["status"] == 5 else 0  # sample_status::error = no response
+                if d["rise_delay_us"]:
+                    st["rise"].append(d["rise_delay_us"])
+                if d["ping_gap_us"]:
+                    st["gap"].append(d["ping_gap_us"])
+                st["last"] = None if d["no_echo"] else d["range_m"]
+                if d["interval_us"]:
+                    st["iv"].append(d["interval_us"])
+                self.sonar_step_max = max(self.sonar_step_max, d["step_max_us"])
+                self.sonar.append((t_s, sid, None if d["no_echo"] else d["range_m"]))
         elif name == "device_health":
             self.health[DEVICES.get(d["dev_id"], str(d["dev_id"]))] = d
 
@@ -143,6 +170,20 @@ class Telemetry:
                 lat = sorted(self.dir_lat)
                 lines.append(f"dir handshakes: {len(lat)} recent, median {lat[len(lat)//2]} us, "
                              f"worst {lat[-1]} us (limit 20000), failed {self.dir_fail}")
+            if any(st["n"] for st in self.sonar_stats.values()):
+                parts = []
+                for i, st in self.sonar_stats.items():
+                    rng = "  -- " if st["last"] is None else f"{st['last']:.2f}m"
+                    iv = sorted(st["iv"])
+                    gap = f"{iv[len(iv)//2]/1000:.0f}/{iv[-1]/1000:.0f}ms" if iv else "-"
+                    bad = ((f" ne{st['no_echo']}" if st["no_echo"] else "") + (f" STUCK{st['stuck']}" if st["stuck"] else "")
+                           + (f" NORESP{st['err']}" if st["err"] else ""))
+                    if st["rise"]:
+                        bad += f" rise<={max(st['rise'])}us"
+                    if st["gap"]:
+                        bad += f" pinggap>={min(st['gap'])/1000:.1f}ms"
+                    parts.append(f"{SONARS[i]} {rng} gap {gap}{bad}")
+                lines.append("sonar: " + " | ".join(parts) + f" | step max {self.sonar_step_max} us")
             if self.health:
                 lines.append("devices: " + "  ".join(
                     f"{n} {HEALTH.get(h['state'], h['state'])}" + (f" (err {h['error_count']})" if h["error_count"] else "")
@@ -189,11 +230,17 @@ def rx_loop(sock, tel, stop):
             tel.frame(data)
 
 
-def run_plot(tel):
+def run_plot(tel, sonar_max_m):
     import matplotlib.pyplot as plt
     from matplotlib.animation import FuncAnimation
 
-    fig, (ax_w, ax_d, ax_t) = plt.subplots(3, 1, figsize=(11, 9), gridspec_kw={"height_ratios": [3, 2, 1.4]})
+    fig, (ax_w, ax_d, ax_s, ax_t) = plt.subplots(4, 1, figsize=(11, 11),
+                                                 gridspec_kw={"height_ratios": [2.5, 2, 2, 1.6]})
+    sonar_lines = [ax_s.plot([], [], ".-", ms=3, lw=0.8, label=n)[0] for n in SONARS]
+    ax_s.set_ylabel("sonar range (m)", fontsize=8)
+    ax_s.set_ylim(0, sonar_max_m)
+    ax_s.legend(loc="upper left", fontsize=7, ncol=5)
+    ax_s.grid(alpha=0.3)
     fig.canvas.manager.set_window_title("PeraBot telemetry")
     # target_* = whatever the bench commands (speed, or duty in open-loop benches): plotted with duty.
     panels = (
@@ -218,6 +265,14 @@ def run_plot(tel):
         with tel.lock:
             pts = list(tel.ctrl)
             msgs = list(tel.texts)
+            son = list(tel.sonar)
+        if son:
+            t_end = son[-1][0]
+            for i, ln in enumerate(sonar_lines):
+                xs = [p[0] for p in son if p[1] == i]
+                ys = [p[2] if p[2] is not None else float("nan") for p in son if p[1] == i]
+                ln.set_data(xs, ys)
+            ax_s.set_xlim(max(son[0][0], t_end - 10.0), t_end + 0.1)
         if pts:
             t = [p[0] for p in pts]
             for ax, lns in groups:
@@ -229,7 +284,7 @@ def run_plot(tel):
                 pad = max(0.05, 0.1 * (hi - lo))
                 ax.set_ylim(lo - pad, hi + pad)
         text.set_text(tel.summary() + ("\n" + "\n".join(msgs[-3:]) if msgs else ""))
-        return list(lines.values()) + [text]
+        return list(lines.values()) + sonar_lines + [text]
 
     _anim = FuncAnimation(fig, update, interval=100, blit=False, cache_frame_data=False)
     plt.tight_layout()
@@ -241,6 +296,8 @@ def main():
     ap.add_argument("--robot", help="robot IP (default: found from its beacon)")
     ap.add_argument("--no-plot", action="store_true", help="print a status line per second instead of plotting")
     ap.add_argument("--logs", default="telem_logs", help="log folder (default telem_logs/)")
+    ap.add_argument("--sonar-max", type=float, default=0.6, metavar="M",
+                    help="sonar plot top in metres (default 0.6; the driver reports up to 1.5)")
     args = ap.parse_args()
 
     log_dir = os.path.join(args.logs, time.strftime("%Y%m%d_%H%M%S"))
@@ -261,7 +318,7 @@ def main():
                 time.sleep(1.0)
                 print(tel.summary(), flush=True)
         else:
-            run_plot(tel)
+            run_plot(tel, args.sonar_max)
     except KeyboardInterrupt:
         pass
     finally:

@@ -6,6 +6,9 @@
 #include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+
+#define PB_CAP_IRAM IRAM_ATTR
 
 namespace {
 
@@ -14,6 +17,9 @@ constexpr int k_max_ch_per_group = 3;
 
 mcpwm_cap_timer_handle_t g_cap_timers[k_mcpwm_groups]{nullptr, nullptr};
 int g_cap_chan_used[k_mcpwm_groups]{0, 0};
+
+// Guards the edge state shared by the capture ISR and SENSOR_IO: 64-bit fields tear on this 32-bit CPU.
+portMUX_TYPE g_cap_mux = portMUX_INITIALIZER_UNLOCKED;
 
 bool ensure_cap_timer(int group_id, mcpwm_cap_timer_handle_t* out_timer) {
     if (group_id < 0 || group_id >= k_mcpwm_groups || out_timer == nullptr) {
@@ -49,11 +55,7 @@ bool IRAM_ATTR mcpwm_echo_cap_cb(
         return false;
     }
     const uint64_t now = static_cast<uint64_t>(esp_timer_get_time());
-    if (edata->cap_edge == MCPWM_CAP_EDGE_POS) {
-        self->inject_test_pulse(now, 0ULL, true);
-    } else if (edata->cap_edge == MCPWM_CAP_EDGE_NEG) {
-        self->inject_test_pulse(0ULL, now, false);
-    }
+    self->on_hw_edge(edata->cap_edge == MCPWM_CAP_EDGE_POS, edata->cap_value, now);
     return false;
 }
 
@@ -67,9 +69,53 @@ void IRAM_ATTR qtr_falling_edge_isr(void* arg) {
 }
 
 }  // namespace
+#define PB_CAP_LOCK() portENTER_CRITICAL(&g_cap_mux)
+#define PB_CAP_UNLOCK() portEXIT_CRITICAL(&g_cap_mux)
+#define PB_CAP_LOCK_ISR() portENTER_CRITICAL_ISR(&g_cap_mux)
+#define PB_CAP_UNLOCK_ISR() portEXIT_CRITICAL_ISR(&g_cap_mux)
+#else
+#define PB_CAP_IRAM
+#define PB_CAP_LOCK()
+#define PB_CAP_UNLOCK()
+#define PB_CAP_LOCK_ISR()
+#define PB_CAP_UNLOCK_ISR()
 #endif
 
 namespace perabot::hal {
+
+void EspCaptureTimer::set_resolution(uint32_t hz) noexcept {
+    if (hz == 0u) {
+        return;
+    }
+    res_hz_ = hz;
+    us_per_tick_q32_ = ((1000000ull << 32) + hz / 2u) / hz;
+    max_width_ticks_ = hz / 10u;
+}
+
+void EspCaptureTimer::set_test_resolution_hz(uint32_t hz) noexcept { set_resolution(hz); }
+
+// ISR context: integer maths only, no flash-resident calls (MCPWM ISR is cache-safe).
+PB_CAP_IRAM void EspCaptureTimer::on_hw_edge(bool rising, uint32_t ticks, uint64_t isr_us) noexcept {
+    PB_CAP_LOCK_ISR();
+    if (armed_) {
+        if (rising) {
+            rise_ticks_ = ticks;
+            rise_us_ = isr_us;
+            has_rise_ = true;
+            has_fall_ = false;
+        } else if (has_rise_) {
+            // Unsigned subtraction survives the 32-bit timer wrapping (every ~53 s at 80 MHz).
+            uint32_t width_ticks = ticks - rise_ticks_;
+            if (width_ticks > max_width_ticks_) {
+                width_ticks = max_width_ticks_;  // far beyond any echo; the driver rejects it anyway
+            }
+            fall_us_ = rise_us_ + ((static_cast<uint64_t>(width_ticks) * us_per_tick_q32_ + (1ull << 31)) >> 32);
+            has_fall_ = true;
+        }
+    }
+    is_high_now_ = rising;
+    PB_CAP_UNLOCK_ISR();
+}
 
 EspCaptureTimer::~EspCaptureTimer() {
     disarm();
@@ -104,6 +150,11 @@ bool EspCaptureTimer::init_capture(int group_or_ch, int gpio, bool isr_safe) {
 
     mcpwm_cap_timer_handle_t cap_timer = nullptr;
     if (target_group >= 0 && ensure_cap_timer(target_group, &cap_timer)) {
+        // The S3 may ignore the requested 1 MHz and run at APB (80 MHz): use what the driver reports.
+        uint32_t res_hz = 0u;
+        if (mcpwm_capture_timer_get_resolution(cap_timer, &res_hz) == ESP_OK && res_hz > 0u) {
+            set_resolution(res_hz);
+        }
         mcpwm_capture_channel_config_t ccfg{};
         ccfg.gpio_num = gpio_;
         ccfg.prescale = 1U;
@@ -170,12 +221,15 @@ bool EspCaptureTimer::init_edge_irq(int gpio, bool isr_safe) {
 }
 
 void EspCaptureTimer::arm(uint64_t arm_time_us) {
+    PB_CAP_LOCK();
     arm_time_us_ = arm_time_us;
     rise_us_ = 0ULL;
     fall_us_ = 0ULL;
+    rise_ticks_ = 0u;
     has_rise_ = false;
     has_fall_ = false;
     armed_ = initialized_;
+    PB_CAP_UNLOCK();
 
 #if defined(ESP_PLATFORM)
     if (initialized_ && !capture_mode_ && gpio_ >= 0) {
@@ -185,7 +239,9 @@ void EspCaptureTimer::arm(uint64_t arm_time_us) {
 }
 
 void EspCaptureTimer::disarm() {
+    PB_CAP_LOCK();
     armed_ = false;
+    PB_CAP_UNLOCK();
 #if defined(ESP_PLATFORM)
     if (initialized_ && !capture_mode_ && gpio_ >= 0) {
         gpio_intr_disable(static_cast<gpio_num_t>(gpio_));
@@ -194,24 +250,30 @@ void EspCaptureTimer::disarm() {
 }
 
 bool EspCaptureTimer::poll_last_pulse(uint64_t& rise_us, uint64_t& fall_us, bool& is_high_now) {
+    bool got = false;
+    PB_CAP_LOCK();
     is_high_now = is_high_now_;
-    if (!initialized_ || !has_rise_ || !has_fall_) {
-        return false;
+    if (initialized_ && has_rise_ && has_fall_) {
+        rise_us = rise_us_;
+        fall_us = fall_us_;
+        has_rise_ = false;
+        has_fall_ = false;
+        got = true;
     }
-    rise_us = rise_us_;
-    fall_us = fall_us_;
-    has_rise_ = false;
-    has_fall_ = false;
-    return true;
+    PB_CAP_UNLOCK();
+    return got;
 }
 
 bool EspCaptureTimer::poll_fall_time(uint64_t& fall_us) {
-    if (!initialized_ || !has_fall_) {
-        return false;
+    bool got = false;
+    PB_CAP_LOCK();
+    if (initialized_ && has_fall_) {
+        fall_us = fall_us_;
+        has_fall_ = false;
+        got = true;
     }
-    fall_us = fall_us_;
-    has_fall_ = false;
-    return true;
+    PB_CAP_UNLOCK();
+    return got;
 }
 
 void EspCaptureTimer::inject_test_pulse(uint64_t rise_us, uint64_t fall_us, bool is_high_now) {

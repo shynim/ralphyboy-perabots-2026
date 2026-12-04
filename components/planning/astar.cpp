@@ -238,7 +238,8 @@ void plan_gap_fallback(const core::pose& robot_pose,
                                         : robot_pose.angle_rad;
     const float desired_rel_yaw = core::wrap_angle_rad(desired_world_yaw - robot_pose.angle_rad);
 
-    float front_clear = config::tuning::sonar_max_range_m;
+    // No front echo means nothing within sonar range, not an obstacle at that range: let the LiDAR decide.
+    float front_clear = config::tuning::lidar_max_range_m;
     if (sonars != nullptr && sonars[0].status == core::sample_status::ok &&
         !sonars[0].no_echo && !sonars[0].stuck && std::isfinite(sonars[0].range_m)) {
         front_clear = sonars[0].range_m;

@@ -22,6 +22,7 @@ enum class telem_record_type : uint8_t {
     text = 3,
     dir_event = 4,
     device_health = 5,
+    sonar_sample = 6,
 };
 
 // record_type 1: one CTRL tick. Pose fields stay 0 until the estimator runs in CTRL.
@@ -81,6 +82,23 @@ struct telem_device_health {
     uint32_t reserved[8];
 };
 static_assert(sizeof(telem_device_health) == config::tuning::log_payload_bytes, "device health must fill the payload");
+
+// record_type 6: one sonar result (echo or no-echo) as the sonar driver published it.
+struct telem_sonar_sample {
+    uint8_t sensor_id;        // 0 F, 1 FL, 2 FR, 3 L, 4 R (geometry::sonar_poses order)
+    uint8_t status;           // core::sample_status
+    uint8_t no_echo;
+    uint8_t stuck;
+    float range_m;
+    uint32_t seq;
+    uint32_t interval_us;     // since this sensor's previous result (front ~150 ms, others ~300 ms planned)
+    uint32_t age_us;          // sample timestamp -> SENSOR_IO noticed it
+    uint32_t step_max_us;     // longest sonar step() (incl. trigger I2C) in SENSOR_IO since the last record
+    uint32_t rise_delay_us;   // trigger step -> echo went high (0 when there was no complete pulse)
+    uint32_t ping_gap_us;     // previous ping (any sensor) -> this ping; must stay >= timing::sonar_ping_gap_min_us
+    uint32_t reserved[4];
+};
+static_assert(sizeof(telem_sonar_sample) == config::tuning::log_payload_bytes, "sonar sample must fill the payload");
 
 // record_type 3: short event text, NUL-terminated within the payload.
 inline constexpr size_t k_telem_text_max = config::tuning::log_payload_bytes;

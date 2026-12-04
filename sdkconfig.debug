@@ -1,7 +1,8 @@
 # DEBUG overlay: WiFi telemetry for home testing. NEVER use for the competition build.
 # Builds into its own folder with its own sdkconfig, so the normal build/ and sdkconfig stay radio-free:
-#   idf.py -B build_debug -D SDKCONFIG=build_debug/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.debug;sdkconfig.wifi" build
-#   idf.py -B build_debug -p COM14 flash monitor
+#   .\tools\debug.ps1            (build, check WiFi is really in, flash, monitor; "build" = build only)
+# It always passes SDKCONFIG + SDKCONFIG_DEFAULTS: idf.py does not remember them, so a bare
+# "idf.py -B build_debug flash" can silently reconfigure from the root (radio-free) sdkconfig.
 # Hotspot name/password go in sdkconfig.wifi (git-ignored; copy sdkconfig.wifi.example).
 
 CONFIG_PERABOT_TELEM_WIFI=y
