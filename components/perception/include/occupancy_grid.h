@@ -23,6 +23,7 @@ struct occupancy_params {
     int16_t min_evidence = config::tuning::map_evidence_min;
     float max_range_m = config::tuning::map_max_range_m;  // returns further away only clear, up to this
     float ray_keep_m = config::tuning::map_ray_keep_m;    // a ray does not clear cells this close to its return
+    bool latch_occupied = config::tuning::map_latch_occupied;  // occupied cells are never cleared (static obstacles)
 };
 
 class occupancy_grid {

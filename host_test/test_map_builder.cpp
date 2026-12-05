@@ -149,6 +149,9 @@ struct sim_opts {
     // The sim's cubes stand up to 2 m away: the cases below test the mapping maths at the old 1.5 m reach;
     // the robot trusts only tuning::map_max_range_m (0.6 m since 6b-4), checked by its own case.
     float max_range_m = 1.5f;
+    // The real LiDAR's packet stamps come this long before its points were measured (6b-2); map_builder adds it
+    // back (tuning::lidar_point_time_offset_us). The sim stamps the same way so that correction is exact.
+    float stamp_early_s = static_cast<float>(perabot::config::tuning::lidar_point_time_offset_us) * 1e-6f;
 };
 
 result run(const sim_opts& o) {
@@ -189,8 +192,9 @@ result run(const sim_opts& o) {
         double t_last = 0.0;
         for (int pk = 0; pk < 22; ++pk) {
             const double t_pk = static_cast<double>(rev * 360 + deg) * deg_s;
-            if (pk == 0) s.start_time_us = static_cast<uint64_t>((t0 + t_pk) * 1e6);
-            s.packet_time_us[s.packet_count++] = static_cast<uint64_t>((t0 + t_pk) * 1e6);
+            const double stamp = t0 + t_pk - o.stamp_early_s;
+            if (pk == 0) s.start_time_us = static_cast<uint64_t>(stamp * 1e6);
+            s.packet_time_us[s.packet_count++] = static_cast<uint64_t>(stamp * 1e6);
             for (int k = 0; k < 4; ++k) {
                 const double t = static_cast<double>(rev * 360 + deg) * deg_s;
                 const pose tp = truth(std::fmin(t, t_stop));
@@ -210,7 +214,7 @@ result run(const sim_opts& o) {
                 }
             }
         }
-        s.end_time_us = static_cast<uint64_t>((t0 + t_last) * 1e6);
+        s.end_time_us = static_cast<uint64_t>((t0 + t_last - o.stamp_early_s) * 1e6);
         // CTRL poses (200 Hz) up to the sector's end; heading delayed like a late IMU.
         while (t_pose <= t_last + 0.005) {
             pose e = truth(std::fmin(t_pose, t_stop));
@@ -300,10 +304,28 @@ void report(const char* name, const result& r) {
 }  // namespace
 
 int main() {
+    // Latch (tuning::map_latch_occupied, Trial 1 cubes are fixed): once occupied, rays through it do not clear it.
+    {
+        perabot::perception::occupancy_grid g;
+        assert(g.init(0.0f, 0.0f, k_cell, 40u, 40u, false));
+        assert(g.params().latch_occupied);
+        g.add_ray(0.0125f, 0.5f, 0.5f, 0.5f);
+        g.add_ray(0.0125f, 0.5f, 0.5f, 0.5f);
+        int c = 0, rr = 0;
+        assert(g.world_to_cell(0.5f, 0.5f, c, rr) && g.state(c, rr) == cell_state::cell_occupied);
+        for (int i = 0; i < 40; ++i) g.add_ray(0.0125f, 0.5f, 0.9f, 0.5f);
+        assert(g.state(c, rr) == cell_state::cell_occupied);
+        g.add_ray(0.0125f, 0.4f, 0.5f, 0.4f);  // one return: below occupied, so it still fades
+        for (int i = 0; i < 6; ++i) g.add_ray(0.0125f, 0.4f, 0.9f, 0.4f);
+        assert(g.world_to_cell(0.5f, 0.4f, c, rr) && g.state(c, rr) == cell_state::cell_free);
+    }
     // Unit checks on occupancy_grid: one return is not a cube; two are; clear rays fade a false one.
     {
         perabot::perception::occupancy_grid g;
         assert(g.init(0.0f, 0.0f, k_cell, 40u, 40u, false));
+        perabot::perception::occupancy_params np = g.params();
+        np.latch_occupied = false;  // these checks are about fading; the latch is checked below
+        g.set_params(np);
         g.add_ray(0.0125f, 0.5f, 0.5f, 0.5f);
         int c = 0, rr = 0;
         assert(g.world_to_cell(0.5f, 0.5f, c, rr));

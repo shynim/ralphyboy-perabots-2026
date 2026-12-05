@@ -222,6 +222,80 @@ astar_result plan_astar_bounded(const core::map_snapshot& inflated_grid,
     return result;
 }
 
+namespace {
+
+// Straight segment free of occupied cells (sampled every quarter cell; off the map counts as blocked).
+bool line_of_sight(const core::map_snapshot& grid, float x0, float y0, float x1, float y1) {
+    const float len = std::hypot(x1 - x0, y1 - y0);
+    const int steps = static_cast<int>(std::ceil(len / (0.25f * grid.cell_size_m))) + 1;
+    for (int k = 0; k <= steps; ++k) {
+        const float f = static_cast<float>(k) / static_cast<float>(steps);
+        int c = 0;
+        int r = 0;
+        if (!world_to_grid(grid, x0 + f * (x1 - x0), y0 + f * (y1 - y0), c, r) || is_blocked(grid, c, r)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+uint16_t smooth_path(const core::map_snapshot& inflated_grid,
+                     const float* in_x_m,
+                     const float* in_y_m,
+                     uint16_t n,
+                     float step_m,
+                     float* out_x_m,
+                     float* out_y_m,
+                     uint16_t max_out) {
+    if (n == 0u || max_out == 0u || in_x_m == nullptr || in_y_m == nullptr) {
+        return 0u;
+    }
+    static uint16_t keep[config::tuning::max_path_points];
+    uint16_t nk = 0u;
+    uint16_t i = 0u;
+    keep[nk++] = 0u;
+    while (i + 1u < n && nk < config::tuning::max_path_points) {
+        uint16_t j = static_cast<uint16_t>(n - 1u);
+        while (j > i + 1u && !line_of_sight(inflated_grid, in_x_m[i], in_y_m[i], in_x_m[j], in_y_m[j])) {
+            --j;
+        }
+        keep[nk++] = j;
+        i = j;
+    }
+
+    float total = 0.0f;
+    for (uint16_t k = 1u; k < nk; ++k) {
+        total += std::hypot(in_x_m[keep[k]] - in_x_m[keep[k - 1u]], in_y_m[keep[k]] - in_y_m[keep[k - 1u]]);
+    }
+    float step = (step_m > 1e-3f) ? step_m : 0.025f;
+    // Points: one per step plus one per kept point (each segment ends on its corner).
+    const float room = static_cast<float>(max_out) - static_cast<float>(nk);
+    if (room > 0.0f && total / step > room) {
+        step = total / room;
+    }
+
+    uint16_t out = 0u;
+    out_x_m[out] = in_x_m[keep[0]];
+    out_y_m[out] = in_y_m[keep[0]];
+    ++out;
+    for (uint16_t k = 1u; k < nk && out < max_out; ++k) {
+        const float x0 = in_x_m[keep[k - 1u]];
+        const float y0 = in_y_m[keep[k - 1u]];
+        const float x1 = in_x_m[keep[k]];
+        const float y1 = in_y_m[keep[k]];
+        const int parts = static_cast<int>(std::ceil(std::hypot(x1 - x0, y1 - y0) / (step * 1.0001f)));
+        for (int p = 1; p <= parts && out < max_out; ++p) {
+            const float f = static_cast<float>(p) / static_cast<float>(parts);
+            out_x_m[out] = x0 + f * (x1 - x0);
+            out_y_m[out] = y0 + f * (y1 - y0);
+            ++out;
+        }
+    }
+    return out;
+}
+
 void plan_gap_fallback(const core::pose& robot_pose,
                        const core::obstacle_summary& lidar_obs,
                        const core::sonar_sample sonars[5],

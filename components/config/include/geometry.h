@@ -111,6 +111,7 @@ inline constexpr float trial1_grid_cell_m = 0.025f;
 inline constexpr uint8_t trial1_grid_cols = 49u;
 inline constexpr uint8_t trial1_grid_rows = 98u;
 inline constexpr float trial1_obstacle_inflation_m = 0.090f;
+inline constexpr float trial1_cube_size_m = 0.100f;  // rulebook: fixed 10 cm cubes (perception::complete_cubes)
 
 inline constexpr uint8_t maze_cols = 4u;
 inline constexpr uint8_t maze_rows = 9u;

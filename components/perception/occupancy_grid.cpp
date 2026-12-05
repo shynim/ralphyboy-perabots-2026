@@ -100,7 +100,8 @@ void occupancy_grid::add_ray(float sx_m, float sy_m, float px_m, float py_m) noe
             const float hx = cx - px_m;
             const float hy = cy - py_m;
             const size_t k = index(c, r);
-            if ((bits_[k] & k_fixed) == 0u && (!has_hit || hx * hx + hy * hy > keep2)) {
+            const bool latched = p_.latch_occupied && ev_[k] >= p_.occupied;
+            if ((bits_[k] & k_fixed) == 0u && !latched && (!has_hit || hx * hx + hy * hy > keep2)) {
                 const int v = ev_[k] - p_.miss;
                 ev_[k] = static_cast<int8_t>((v < p_.min_evidence) ? p_.min_evidence : v);
                 bits_[k] |= k_seen;

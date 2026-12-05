@@ -29,6 +29,21 @@ astar_result plan_astar_bounded(const core::map_snapshot& inflated_grid,
                               uint32_t max_expanded_nodes);
 
 /**
+ * @brief Straightens an A* cell path: from each kept point, jumps to the furthest later point in straight line of
+ * sight on the inflated grid (no occupied cell on the segment), so 8-connected 45 deg zig-zags become one straight
+ * segment and the robot turns on the spot only where it has to. The kept points are then resampled every step_m
+ * (wider if the path would not fit max_out). Returns the output count; 0 if n == 0.
+ */
+uint16_t smooth_path(const core::map_snapshot& inflated_grid,
+                     const float* in_x_m,
+                     const float* in_y_m,
+                     uint16_t n,
+                     float step_m,
+                     float* out_x_m,
+                     float* out_y_m,
+                     uint16_t max_out);
+
+/**
  * @brief Computes a fallback steering waypoint toward the open sector nearest the goal bearing.
  */
 void plan_gap_fallback(const core::pose& robot_pose,

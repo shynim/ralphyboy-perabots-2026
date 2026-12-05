@@ -11,7 +11,7 @@ The design source is the "PeraBots Robot Software Architecture" doc plus arch.md
 - Build/flash from a shell: `source tools/idf_env.sh` (activates IDF, sets `PERABOT_PORT` if exactly one USB serial port is present), then `idf.py build`, `idf.py -p "$PERABOT_PORT" flash monitor`. Debug WiFi build: `tools/debug.sh` (Mac version of `debug.ps1`, same checks). If `idf.py` says "configured with .../python3 ... run fullclean", the extension and the shell configured `build/` with different python paths: `rm -rf build` and rebuild from one route.
 - Host tests: no CMake yet (`host_test/CMakeLists.txt` from the arch doc is not written). Each `host_test/test_*.cpp` is a standalone `main()` using `assert`. On the Mac build with Apple clang into a scratch dir (the committed `.exe`s are Windows builds); linking every component `.cpp` works for all tests:
   `clang++ -std=c++17 -O1 $(for d in components/*/include; do printf -- "-I%s " $d; done) host_test/test_x.cpp components/*/*.cpp -o <scratch>/test_x` (run it in bash; zsh does not word-split `$(...)` lists stored in variables).
-  Status 5 Dec on the Mac: 19/21 pass; `test_drivers_trial1` (known IMU yaw), `test_map_builder` (the "spin mapped, no lag" case is 12.6 mm vs < 12 since `lidar_point_time_offset_us` = 18200), `test_hal_3b` does not compile (old PascalCase `RegisterBus`).
+  Status 5 Dec on the Mac: 20/22 pass; `test_drivers_trial1` (known IMU yaw), `test_hal_3b` does not compile (old PascalCase `RegisterBus`).
 - `sdkconfig.defaults`: 240 MHz, FREERTOS_HZ=1000, octal PSRAM, UART0 console, no exceptions/RTTI, perf opt, coredump to flash, ISR cache-safe flags. `partitions.csv`: nvs, factory 3 MB, coredump, storage.
 
 ## Code style (follow it exactly, it's the user's chosen style and overrides the arch doc's PascalCase)
@@ -70,13 +70,13 @@ components/
   perabot_hal/        clock nvs uart i2c adc pcnt pwm capture rmt udp_link  (.h in include/, .cpp)
   drivers/            expander imu sonar lidar motors encoders (all in CMake)
                       driver_io.h = aliases of HAL interfaces into perabot::drivers
-  perception/         occupancy occupancy_grid map_builder deskew scan_assembler (all in CMake, REQUIRES estimation)
+  perception/         occupancy occupancy_grid map_builder deskew scan_assembler cube_complete (all in CMake, REQUIRES estimation)
   estimation/         pose_history pose_estimator (both in CMake)
   control/            wheel_pi path_follower governor primitives trapezoid_profile (all in CMake)
   planning/           astar (REQUIRES perception)
 host_test/            test_*.cpp (+ committed .exe): astar deskew drivers_trial1 est_percept_plan governor
                       telem capture sonar hal_3b hal_3c hal_clock_nvs occupancy path_follower pose_estimator
-                      pose_history primitives scan_assembler trial1_e2e wheel_pi
+                      pose_history primitives scan_assembler trial1_e2e wheel_pi planner path_track map_builder
 ```
 **Not written yet:** drivers `line colour pixels arm ui`; perception `wall_fit tiles`; planning `maze_model explorer turns board_solver line_graph`; all of `mission/` and `system/`; `apps/`; `tools/`; `host_test/CMakeLists.txt`.
 **Removed 3 Dec:** old `trial1_runner` (was misplaced in HAL) and its test `test_hal_3d_trial1`; recover from git history (before the removal commit) when writing `mission/trial1` / `system`.
@@ -95,7 +95,7 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
 **estimation**: `pose_estimator(init step(dt,…)→pose latest)`, `pose_history(push sample_at newest oldest size clear)`, capacity 256.
 **perception**: `occupancy_grid(init add_ray state evidence world_to_cell snapshot)` evidence map + `occupancy_params`; `map_builder(init add_sector(sector, pose_history) grid stats last_points)` + `map_builder_params`; `scan_assembler`/`deskew` (`set_lidar_extrinsics`, `assemble_sector`/`deskew_sector_to_trial_frame`); free fns `init_occupancy update_occupancy_from_lidar update_occupancy_from_sonar inflate_occupancy build_obstacle_summary`, `cell_state`. telem.h: `telem_map_row` (type 13, `telem_fill_map_row`), `telem_lidar_points` (type 14); viewer `tools/map_view.py`.
 **control**: `wheel_pi(set_gains reset step)`, `path_follower(set_params compute_pursuit_target→pursuit_output; step 5 tracker: set_path replace_path track→path_track_output, path_limit)`, `governor(set_limits clear_stop_latch filter_target→wheel_target)` + `governor_status`, `primitives(set_config start_stop start_drive_distance start_turn_to start_follow_path update_path step→primitive_output)` with its own `primitive_kind/primitive_status` enums.
-**planning**: `plan_astar_bounded(...)→astar_result`, `plan_gap_fallback(...)`.
+**planning**: `plan_astar_bounded(...)→astar_result`, `plan_gap_fallback(...)`, `smooth_path(inflated, in_x, in_y, n, step_m, out_x, out_y, max_out)` (line-of-sight straightening + resample). perception `complete_cubes(src, out)→cube_complete_stats`.
 
 ## Known deviations / cleanup candidates (raise them with the user, don't fix unasked)
 - IDF 6.1.1 vs the doc's 5.5.6; snake_case vs the doc's PascalCase; LiDAR 250 rpm vs 300.
@@ -152,6 +152,15 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
   0 phantom. The LiDAR is blind under 15 cm (`lidar_min_range_m`): a cube passed 12-14 cm away stays unmapped unless
   seen earlier -> ultrasonics (user's fallback plan). test_map_builder pins its far-cube cases to 1.5 m and adds a
   case at the robot's range.
+- 7a planner on the host (5 Dec): pipeline = map snapshot -> `complete_cubes` (grows each cube-sized cluster to
+  `trial1_cube_size_m` toward its unseen side; walls > 2 cubes left alone) -> `inflate_occupancy` (9 cm) ->
+  `plan_astar_bounded` -> `smooth_path`. `tuning::map_latch_occupied`: once occupied, rays never clear a cell
+  (rays grazing a black cube's edge hit the wall behind and eroded cube 1 from 6 to 3 cells in the real 6b-4 run;
+  replayed with the latch: 8 cells, 0 false). host_test/test_planner embeds both real 6b-4 maps replayed with the
+  latch: closest 8.8 / 9.6 cm to the true cubes (tyres need 7), pivots >= 12.4 cm (need 10.5). 10.5 cm inflation
+  is WORSE (squeezes A* into detours, 2 pivots clipped at 9.5 cm): keep 9 cm; a pivot-clearance check in the
+  planner is still open. test_map_builder's sim now stamps packets `lidar_point_time_offset_us` early like the real
+  LiDAR (the old exact stamps made the no-gate spin case fail at 12.6 mm). The latch is not tested on the robot yet.
 - Step 6b plan (agreed 5 Dec, NOT started; the user has 10 cm black cubes + a board): new bench in main/ = 5b path
   bench + LIDAR task + PERCEPT task (map_builder fed the shared pose_history written by CTRL), telem type 13 map rows
   + type 14 points (telem_rx.py already decodes them, viewer tools/map_view.py --cubes). Sub-steps, one at a time:
