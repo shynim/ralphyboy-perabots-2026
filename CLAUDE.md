@@ -36,11 +36,10 @@ The design source is the "PeraBots Robot Software Architecture" doc plus arch.md
 ```
 CMakeLists.txt        EXTRA_COMPONENT_DIRS: config core perabot_hal drivers perception control estimation
                       (planning mission system are commented out)
-main/main.cpp         the CURRENT bench under test (now: L2 step 6b-3 standing map, written 5 Dec, not run yet: touch
-                      resets the pose (map frame = robot at the touch), 10 s mapping, PERCEPT task holds each sector
-                      until its poses exist (offset + 10 ms), map rows 13 + points 14 -> tools/map_view.py --cubes).
+main/main.cpp         the CURRENT bench under test (now: still the 6b-3 standing map; next = 6b-4 moving map, not written).
                       6b-1 PASSED (apps/l2_lidar_calib -> geometry.h lidar_pose/sign), 6b-2 PASSED (apps/l2_lidar_timing
-                      -> tuning.h lidar_point_time_offset_us 18200). Workflow: develop a bench in main/, once it passes
+                      -> tuning.h lidar_point_time_offset_us 18200), 6b-3 done (apps/l2_standing_map, see Perception
+                      note below). Workflow: develop a bench in main/, once it passes
                       copy it to apps/<name>/main/main.cpp.
 apps/<name>/          standalone IDF projects using ../../components + root sdkconfig.defaults:
                       l0_boot_expander, l1_imu_bench, l1_lidar_bench, l1_motors_encoders (PASSED 3 Dec;
@@ -54,11 +53,13 @@ apps/<name>/          standalone IDF projects using ../../components + root sdkc
                       -> tools/calib_fit.py); l2_motion (step 4c-2b, PASSED 5 Dec: profiled drive + line hold,
                       turns <= 0.5 deg, 10-turn spin square by eye = BNO085 scale exact, square closes 5 mm; record
                       type 11 -> tools/motion_check.py); l2_path (step 5b, PASSED 5 Dec: L / dogleg / replan,
-                      ends 3 mm, <= 2.2 mm off path, record type 12 -> tools/path_check.py);
+                      ends 3 mm, <= 2.2 mm off path, record type 12 -> tools/path_check.py); l2_standing_map
+                      (step 6b-3, 5 Dec: white-faced cubes 4/5 + 0 phantom cells, black cubes 1/5);
                       ultrasonic bench was never committed)
 tools/lidar_radar.py  live LiDAR radar plot for l1_lidar_bench radar mode
 tools/telem_rx.py     WiFi telemetry viewer/logger (beacon discovery, live plot, CSVs in telem_logs/)
 tools/motor_fit.py    fits Km/bias/Tm from motor_id.csv; tools/wheel_loop_plot.py analyses wheel_loop.csv
+tools/lidar_pose_spin.py  LiDAR mount x/y from a 6b-2 spin log (walls from all headings overlap)
 tools/debug.sh        debug (WiFi) build/flash/monitor wrapper (debug.ps1 = Windows); refuses to flash if WiFi is not in the build
 tools/idf_env.sh      source it: activates IDF on the Mac + finds the robot port (PERABOT_PORT)
 ../Robot-Dashboard/   web dashboard (friend's repo, branch fw-sync): ./run.sh --no-fake (run.ps1 on Windows); Bench tab = live view of the bench
@@ -137,6 +138,12 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
   Fixed: lidar_driver marks VALID points with flag 0x01 but deskew/scan_assembler/tests used 0x80 = invalid (so
   build_obstacle_summary ignored all test points, test_trial1_e2e's safety layer was blind); deskew/scan_assembler
   applied the LiDAR yaw offset twice (the driver already applies it via set_angle_calib: calibrate only there).
+- 6b-3 standing map (5 Dec): the competition cubes are BLACK; the LiDAR echoes only near face-on black faces (1/5
+  cubes seen standing still; white-faced 4/5, the 5th hidden, 0 phantom cells). User's plan: LiDAR first, add the
+  ultrasonics if needed. The map was ~2 cm left: `lidar_pose` x/y refit from the 6b-2 spin log with
+  tools/lidar_pose_spin.py = 7, 0 mm (was 9, 11 from 6b-1 tape; user trusts the spin fit). Range scale OPEN: cubes
+  say ~2.5 % short, 6b-1's drive said 2.3 % long (maybe a constant offset). map_view's mean error is quantised by
+  the 25 mm cells; fit faces from points.csv for mm-level numbers.
 - Step 6b plan (agreed 5 Dec, NOT started; the user has 10 cm black cubes + a board): new bench in main/ = 5b path
   bench + LIDAR task + PERCEPT task (map_builder fed the shared pose_history written by CTRL), telem type 13 map rows
   + type 14 points (telem_rx.py already decodes them, viewer tools/map_view.py --cubes). Sub-steps, one at a time:

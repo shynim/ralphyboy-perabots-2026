@@ -71,7 +71,10 @@ inline constexpr arm_footprint arm_footprints[arm_state_count] = {
 // clockwise and its 0 deg points almost backwards (yaw -169.56 deg, halves agree to 0.01 deg, tape to 0.34 deg).
 // x from stances A/B 5.4 / 11.9 mm (the LiDAR read the 300 mm drive 2.3 % long; encoders trusted), y with 16.5 mm
 // tyres. Pass yaw + sign to lidar_driver::set_angle_calib (the driver applies the angle; nothing else may).
-inline constexpr sensor_pose_2d lidar_pose = {0.009f, 0.011f, -2.9595f};
+// x, y refit 5 Dec from the 6b-2 spin log (20261205_201058): the walls seen from all headings overlap best at
+// x 7, y 0 mm (CCW and CW spins agree to 1 mm; was 9, 11: the tape side value put the 6b-3 cubes ~2 cm left).
+// Range scale still open: cubes say ~2.5 % short, the 6b-1 drive said 2.3 % long (maybe a constant range offset).
+inline constexpr sensor_pose_2d lidar_pose = {0.007f, 0.000f, -2.9595f};
 inline constexpr float lidar_direction_sign = -1.0f;
 inline constexpr float lidar_scan_plane_height_m = 0.078f;
 
