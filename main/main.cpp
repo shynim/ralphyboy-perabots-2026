@@ -1,23 +1,27 @@
-// L2 step 6b-3: standing map. The robot stands still and builds the occupancy map (perception::map_builder) from
-// the LiDAR with the calibrated geometry (6b-1) and point timing (6b-2); tools/map_view.py scores it against cubes
-// taped at known spots. ABORT (GPIO0) stops.
-// ROBOT ON THE FLOOR with a CLEAR area around it: the map covers x -0.30..+1.20 m (ahead), y -0.60..+0.60 m (left);
-// anything in that area that is not a taped cube counts as a false cell. 10 cm cubes at measured spots inside it,
-// at least 0.25 m from the axle midpoint.
+// L2 step 6b-4: moving map. The 6b-3 map (LiDAR -> map_builder with the shared pose_history) while the robot drives
+// a path through the cubes (the 5b chain: pose_estimator -> follow_path -> wheel_pi -> motors) and then spins once,
+// so every cube is seen from many angles, including face-on (black cubes only echo near face-on, 6b-3).
+// ROBOT ON THE FLOOR on the tape cross, facing along the tape line; the 6b-3 cube layout (centres, map frame):
+//   (0.40, 0.00) (0.65, 0.35) (0.70, -0.30) (1.00, 0.10) (0.30, -0.35). ABORT (GPIO0) stops everything.
 //
-// Sequence (one touch of B7 runs it; touch again after DONE for another map in the same log):
-//   rest   2 s, hands off. At the touch the pose is reset: the map frame is the robot at the touch (origin at the
-//          axle midpoint, x ahead, y left), so cube spots are measured from there.
-//   map    10 s: every LiDAR sector goes into the map; a snapshot every second, a last one at the end
-// Check: python tools/map_view.py --cubes "x,y; x,y; ..."   (cube centres in metres)
+// Sequence (one touch of B7; touch again after DONE to repeat from the same start spot):
+//   rest   2 s hands off. At the touch the pose is reset: map frame = the robot at the touch (x ahead, y left)
+//   stand  3 s mapping standing still (the 6b-3 view, for comparison)
+//   drive  path (0,0) -> (0.15,0) -> (0.30,0.18) -> (0.78,0.18) at 0.20 m/s: left of cube 1, between cubes 1 and 2
+//          (5-6 cm clear of the 14 cm tyres), corners are stop + turn on the spot (sweep 10.5 cm, >= 13.9 cm clear)
+//   spin   360 deg CCW on the spot at (0.78, 0.18), nearest cube corner 14.4 cm
+//   settle 2 s still, then the last map snapshot
+// Turns run at 0.8 rad/s (peaks 0.9 with the heading correction in the sim): below tuning::map_max_turn_rate_radps
+// (1 rad/s), so the map keeps building while turning. Host sim: path ends 3 mm off, closest robot centre to a cube
+// 119 mm driving (tyres need 70) and 137 mm pivoting (needs 105).
+// Check: python3 tools/map_view.py --cubes "0.40,0.00; 0.65,0.35; 0.70,-0.30; 1.00,0.10; 0.30,-0.35"
 //
-// CTRL (core 1, 5 ms): encoders, IMU -> pose_estimator -> the shared pose_history (lock-free, read by PERCEPT).
-//   The motors stay off (STBY low).
+// CTRL (core 1, 5 ms): encoders, IMU -> pose_estimator -> shared pose_history (read by PERCEPT) -> primitives ->
+//   wheel_pi x2 -> motor_driver; a path record (type 12) per tick while it runs.
 // LIDAR (core 0, 5 ms): lidar_driver with geometry.h's angle calibration -> sectors (triple buffer).
-// PERCEPT (core 0, 5 ms): takes each sector, holds it until the pose 18 ms after its points exists
-//   (tuning::lidar_point_time_offset_us + a margin), map_builder.add_sector; map rows (type 13) and the points it
-//   used (type 14, tag 0, map frame) to the dashboard / telem_rx.py.
-// SENSOR_IO (core 0): sole I2C owner: STBY, touch button 2 on B7.
+// PERCEPT (core 0, 5 ms): each sector waits until the pose 18 ms after its points exists, map_builder.add_sector;
+//   map rows (type 13) and the points it used (type 14, tag 0, map frame).
+// SENSOR_IO (core 0): sole I2C owner: dir_request -> port B -> dir_applied, STBY, touch button 2 on B7.
 // IMU (core 0, 5 ms): BNO085 UART-RVC -> mailbox. TELEM (core 0): WiFi to the dashboard / telem_rx.py + UART text.
 
 #include <atomic>
@@ -49,6 +53,7 @@
 #include "pins.h"
 #include "pose_estimator.h"
 #include "pose_history.h"
+#include "primitives.h"
 #include "pwm.h"
 #include "telem.h"
 #include "timing.h"
@@ -58,6 +63,7 @@
 #include "uart.h"
 #include "udp_link.h"
 #include "units.h"
+#include "wheel_pi.h"
 
 namespace {
 
@@ -70,7 +76,7 @@ namespace hal = perabot::hal;
 namespace drivers = perabot::drivers;
 namespace perception = perabot::perception;
 
-constexpr const char* k_tag = "l2_map";
+constexpr const char* k_tag = "l2_moving_map";
 constexpr uint32_t k_ctrl_period_ms = 5u;
 constexpr uint32_t k_io_wait_ms = 5u;              // SENSOR_IO also wakes on its own every 5 ms
 constexpr uint64_t k_ctrl_late_us = 6000ull;
@@ -95,8 +101,22 @@ constexpr const char* k_password = "";
 #endif
 
 // ---------------------------------------------------------------- test sequence and map (tools/map_view.py)
-constexpr uint64_t k_first_rest_us = 2000000ull;  // after a touch: hands off before mapping starts
-constexpr uint64_t k_map_us = 10000000ull;        // ~40 LiDAR turns
+constexpr uint64_t k_first_rest_us = 2000000ull;  // after a touch: hands off before anything starts
+constexpr uint64_t k_stand_us = 3000000ull;       // standing map first (the 6b-3 view)
+constexpr uint64_t k_settle_us = 2000000ull;      // still after the spin, then the last snapshot
+constexpr float k_drive_mps = 0.20f;
+constexpr float k_turn_radps = 0.8f;              // corners and spin; + heading correction peaks 0.9 (sim) < 1.0 map gate
+static_assert(k_turn_radps < tuning::map_max_turn_rate_radps, "turns would stop the mapping");
+constexpr float k_spin_rad = 2.0f * core::k_pi;
+constexpr uint64_t k_path_timeout_us = 30000000ull;
+constexpr uint64_t k_spin_timeout_us = 20000000ull;  // 7 s of profile + margin
+
+// Path in the map frame (x ahead, y left), metres; cut into 2.5 cm points like A* hands over.
+constexpr float k_path_x[] = {0.0f, 0.15f, 0.30f, 0.78f};
+constexpr float k_path_y[] = {0.0f, 0.0f, 0.18f, 0.18f};
+constexpr uint8_t k_path_n = 4u;
+constexpr float k_point_step_m = 0.025f;
+
 constexpr float k_cell_m = 0.025f;
 constexpr float k_origin_x_m = -0.30f;            // grid corner in the map frame
 constexpr float k_origin_y_m = -0.60f;
@@ -109,8 +129,69 @@ constexpr uint64_t k_pose_margin_us = 10000ull;
 constexpr uint64_t k_snapshot_period_us = 1000000ull;
 constexpr uint16_t k_rows_per_tick = 8u;          // map rows sent per PERCEPT tick (spreads a snapshot over 30 ms)
 constexpr size_t k_sector_queue = 4u;
+constexpr float k_no_slew_duty_per_s = 1000.0f;   // wheel_pi owns the voltage; no extra filter in the driver
 
-enum class bench_phase : uint8_t { waiting = 0, rest = 1, mapping = 2, done = 3, halted = 4 };
+enum class bench_phase : uint8_t { waiting = 0, rest = 1, stand = 2, drive = 3, spin = 4, settle = 5, done = 6, halted = 7 };
+
+perabot::control::wheel_pi_gains wheel_gains() {
+    perabot::control::wheel_pi_gains g{};
+    g.kp = tuning::wheel_pi_kp;
+    g.ki = tuning::wheel_pi_ki;
+    g.ks_v = tuning::wheel_ff_ks;
+    g.kv_v_per_mps = tuning::wheel_ff_kv;
+    g.ka_v_per_mps2 = tuning::wheel_ff_ka;
+    g.max_volts = tuning::motor_rail_volts;
+    g.max_integrator_volts = tuning::wheel_pi_max_integrator_volts;
+    g.reverse_freeze_s = tuning::wheel_pi_reverse_freeze_s;
+    return g;
+}
+
+// As the 5b path bench, except the turn rate (mapping needs <= 1 rad/s).
+perabot::control::primitive_config primitive_cfg() {
+    perabot::control::primitive_config c{};
+    c.track_width_m = geometry::wheel_track_m;
+    c.max_linear_mps = tuning::max_wheel_speed_mps;
+    c.max_angular_radps = k_turn_radps;
+    c.linear_accel_mps2 = tuning::max_accel_mps2;
+    c.angular_accel_radps2 = tuning::turn_accel_radps2;
+    c.dist_tolerance_m = tuning::path_goal_tol_m;
+    c.yaw_tolerance_rad = tuning::turn_heading_tol_rad;
+    c.lookahead_m = tuning::pursuit_lookahead_max_m;
+    c.default_timeout_us = 15000000ull;
+    c.heading_kp_per_s = tuning::heading_kp_per_s;
+    c.max_heading_corr_radps = tuning::max_heading_corr_radps;
+    c.settle_s = tuning::primitive_settle_s;
+    c.finish_timeout_s = tuning::primitive_finish_timeout_s;
+    c.line_kp_rad_per_m = tuning::line_kp_rad_per_m;
+    c.max_line_corr_rad = tuning::max_line_corr_rad;
+    c.path_lookahead_min_m = tuning::pursuit_lookahead_min_m;
+    c.max_lat_accel_mps2 = tuning::path_max_lat_accel_mps2;
+    c.path_goal_gain_per_s = tuning::path_goal_gain_per_s;
+    c.path_sharp_corner_rad = tuning::path_sharp_corner_rad;
+    return c;
+}
+
+// The path in the map frame (the pose is reset to 0 at the touch), straight segments cut into k_point_step_m points.
+float s_path_x[tuning::max_path_points];
+float s_path_y[tuning::max_path_points];
+
+size_t build_path() {
+    size_t n = 0u;
+    for (uint8_t i = 0u; i < k_path_n; ++i) {
+        const uint32_t parts =
+            (i == 0u) ? 1u
+                      : static_cast<uint32_t>(std::ceil(std::hypot(k_path_x[i] - k_path_x[i - 1u],
+                                                                   k_path_y[i] - k_path_y[i - 1u]) /
+                                                        (k_point_step_m * 1.0001f)));
+        for (uint32_t k = 1u; k <= parts && n < tuning::max_path_points; ++k) {
+            const float f = static_cast<float>(k) / static_cast<float>(parts);
+            s_path_x[n] = (i == 0u) ? k_path_x[0] : k_path_x[i - 1u] + f * (k_path_x[i] - k_path_x[i - 1u]);
+            s_path_y[n] = (i == 0u) ? k_path_y[0] : k_path_y[i - 1u] + f * (k_path_y[i] - k_path_y[i - 1u]);
+            ++n;
+        }
+    }
+    return n;
+}
 
 // ---------------------------------------------------------------- shared state
 portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -133,6 +214,9 @@ drivers::motor_driver s_motors;
 drivers::encoders_driver s_encoders;
 drivers::imu_driver s_imu;
 drivers::lidar_driver s_lidar;
+perabot::control::wheel_pi s_pi_left;
+perabot::control::wheel_pi s_pi_right;
+perabot::control::primitives s_prim;
 perabot::estimation::pose_estimator s_est;
 perabot::estimation::pose_history s_hist;      // CTRL writes, PERCEPT reads (lock-free)
 perception::map_builder s_map;                 // PERCEPT only
@@ -143,10 +227,12 @@ core::mailbox<core::dir_request> s_dir_req;
 core::mailbox<core::dir_applied> s_dir_applied;
 core::mailbox<core::imu_sample> s_imu_mbox;
 core::triple_buffer<core::lidar_sector> s_sectors;
+std::atomic<bool> s_stby_want{false};
 std::atomic<bool> s_start_request{false};
 std::atomic<bool> s_mapping{false};          // CTRL -> PERCEPT: add sectors to the map
 std::atomic<uint32_t> s_map_epoch{0u};       // CTRL -> PERCEPT: a new run, start a new map
 std::atomic<uint32_t> s_lidar_rpm_x10{0u};   // LIDAR -> CTRL: start only with the motor in its band
+TaskHandle_t s_sensor_io_handle = nullptr;
 
 core::telem_channel s_ch_ctrl{core::task_id::task_ctrl};
 core::telem_channel s_ch_io{core::task_id::task_sensor_io};
@@ -244,13 +330,31 @@ void ctrl_task(void*) {
     bench_phase ph = bench_phase::waiting;
     uint32_t run = 0u;
     uint64_t phase_start_us = 0ull;
+    uint64_t run_start_us = 0ull;
+    float max_cross_m = 0.0f;
+    float turned_rad = 0.0f;   // summed tick by tick during the spin
+    float prev_yaw_rad = 0.0f;
     core::imu_sample imu{};
+    s_pi_left.set_gains(wheel_gains());
+    s_pi_right.set_gains(wheel_gains());
+    s_prim.set_config(primitive_cfg());
     s_est.init(core::pose{}, geometry::wheel_track_m, 0.0f, 0.0f);
     s_est.set_wheel_scale(k_m_per_count_l, k_m_per_count_r);
 
     auto enter = [&](bench_phase next, uint64_t now_us) {
         ph = next;
         phase_start_us = now_us;
+    };
+    auto motors_on = [&](bool on) {
+        s_stby_want.store(on);
+        if (s_sensor_io_handle != nullptr) xTaskNotifyGive(s_sensor_io_handle);
+    };
+    auto halt = [&](uint64_t now_us, const char* why) {
+        ph = bench_phase::halted;
+        s_mapping.store(false);
+        s_motors.safe();
+        motors_on(false);
+        (void)s_ch_ctrl.push_text(now_us, why);
     };
 
     for (;;) {
@@ -267,12 +371,11 @@ void ctrl_task(void*) {
         if (now_us - imu.timestamp_us > timing::stale_imu_us) imu.status = core::sample_status::stale;
         const core::pose pose = s_est.step(dt_s, ws, imu, nullptr, now_us);
         s_hist.push(pose);
+        turned_rad += core::wrap_angle_rad(pose.angle_rad - prev_yaw_rad);
+        prev_yaw_rad = pose.angle_rad;
 
         if (ph != bench_phase::halted && gpio_get_level(static_cast<gpio_num_t>(pins::abort_btn_gpio)) == 0) {
-            ph = bench_phase::halted;
-            s_mapping.store(false);
-            s_motors.safe();
-            (void)s_ch_ctrl.push_text(now_us, "ABORT button: mapping stopped");
+            halt(now_us, "ABORT button: motors off, mapping stopped");
         }
 
         // ---- sequencer
@@ -288,28 +391,134 @@ void ctrl_task(void*) {
                 // The map frame = the robot now: pose to 0 (heading too: offset = -IMU yaw), old poses gone.
                 s_est.init(core::pose{}, geometry::wheel_track_m, -imu.yaw_rad, 0.0f);
                 s_hist.clear();
+                prev_yaw_rad = 0.0f;
                 ++run;
+                run_start_us = now_us;
                 enter(bench_phase::rest, now_us);
+                motors_on(true);
                 char line[48];
-                std::snprintf(line, sizeof(line), "START map %" PRIu32 ": hands off, maps in 2 s", run);
+                std::snprintf(line, sizeof(line), "START run %" PRIu32 ": hands off, maps in 2 s", run);
                 (void)s_ch_ctrl.push_text(now_us, line);
             }
         } else if (ph == bench_phase::rest && in_phase_us >= k_first_rest_us) {
-            enter(bench_phase::mapping, now_us);
+            enter(bench_phase::stand, now_us);
             s_map_epoch.fetch_add(1u);
             s_mapping.store(true);
-            (void)s_ch_ctrl.push_text(now_us, "mapping 10 s, keep clear");
-        } else if (ph == bench_phase::mapping && in_phase_us >= k_map_us) {
-            s_mapping.store(false);
-            enter(bench_phase::done, now_us);
-            (void)s_ch_ctrl.push_text(now_us, "DONE: python tools/map_view.py --cubes");
+            (void)s_ch_ctrl.push_text(now_us, "mapping: 3 s standing, then the path");
+        } else if (ph == bench_phase::stand && in_phase_us >= k_stand_us) {
+            const size_t n = build_path();
+            s_prim.start_follow_path(s_path_x, s_path_y, n, k_drive_mps, now_us, k_path_timeout_us);
+            s_pi_left.reset();
+            s_pi_right.reset();
+            max_cross_m = 0.0f;
+            enter(bench_phase::drive, now_us);
+            (void)s_ch_ctrl.push_text(now_us, "drive: path to (0.78, 0.18)");
         }
 
-        // ---- pose for the dashboard / telem_rx.py (100 Hz)
+        // ---- primitive -> wheel targets -> wheel loops (drive and spin only)
+        perabot::control::primitive_output po{};
+        const bool moving_phase = (ph == bench_phase::drive || ph == bench_phase::spin);
+        if (moving_phase) {
+            po = s_prim.step(pose, dt_s, now_us);
+            if (ph == bench_phase::drive) {
+                max_cross_m = std::fmax(max_cross_m, std::fabs(s_prim.path_track().cross_track_m));
+            }
+        }
+        const bool running = moving_phase && po.status == perabot::control::primitive_status::running;
+        const float tgt_l = running ? po.target.left_speed_mps : 0.0f;
+        const float tgt_r = running ? po.target.right_speed_mps : 0.0f;
+        const float pos_l_m = static_cast<float>(ws.left_count) * k_m_per_count_l;
+        const float pos_r_m = static_cast<float>(ws.right_count) * k_m_per_count_r;
+        float volts_l = 0.0f;
+        float volts_r = 0.0f;
+        if (running) {
+            volts_l = s_pi_left.step(tgt_l, ws.left_speed_mps, pos_l_m, dt_s);
+            volts_r = s_pi_right.step(tgt_r, ws.right_speed_mps, pos_r_m, dt_s);
+        } else {
+            s_pi_left.reset();
+            s_pi_right.reset();
+        }
+
+        // ---- motors
+        drivers::motor_step_output out{};
+        if (ph != bench_phase::halted) {
+            core::wheel_target target{};
+            target.issue_time_us = now_us;
+            target.left_speed_mps = tgt_l;
+            target.right_speed_mps = tgt_r;
+            out = s_motors.apply_wheel_targets(target, volts_l, volts_r, dt_s, now_us, s_pi_left.is_frozen(),
+                                               s_pi_right.is_frozen());
+            if (out.dir_pending_left || out.dir_pending_right) xTaskNotifyGive(s_sensor_io_handle);
+            s_motors.step(now_us);
+            if (out.dir_timeout_fault || s_motors.health().state == core::health_state::health_failed) {
+                halt(now_us, "FAULT: direction handshake timed out (>20 ms)");
+            }
+        }
+
+        // ---- a step finished: summary, then the next one
+        if (moving_phase && !running && ph != bench_phase::halted) {
+            const char* st = (po.status == perabot::control::primitive_status::completed) ? "ok" : "TIMEOUT";
+            char a[32];
+            char b[32];
+            char c[32];
+            char line[160];  // real lines are < 47 chars (push_text keeps 47)
+            if (ph == bench_phase::drive) {
+                // End error vs the goal (+ = past it / left of it, map frame = start frame), worst cross-track.
+                fmt_tenths(a, sizeof(a), static_cast<int32_t>(std::lround((pose.x_m - k_path_x[k_path_n - 1u]) * 1e4f)));
+                fmt_tenths(b, sizeof(b), static_cast<int32_t>(std::lround((pose.y_m - k_path_y[k_path_n - 1u]) * 1e4f)));
+                fmt_tenths(c, sizeof(c), static_cast<int32_t>(std::lround(max_cross_m * 1e4f)));
+                std::snprintf(line, sizeof(line), "path end %s %s mm, cross max %s %s", a, b, c, st);
+                (void)s_ch_ctrl.push_text(now_us, line);
+                turned_rad = 0.0f;
+                s_prim.start_turn_by(pose, k_spin_rad, k_turn_radps, now_us, k_spin_timeout_us);
+                s_pi_left.reset();
+                s_pi_right.reset();
+                enter(bench_phase::spin, now_us);
+                (void)s_ch_ctrl.push_text(now_us, "spin: 360 deg CCW");
+            } else {
+                fmt_tenths(a, sizeof(a), static_cast<int32_t>(std::lround(turned_rad * core::k_rad_to_deg * 10.0f)));
+                std::snprintf(line, sizeof(line), "spin %s deg %s, settle 2 s", a, st);
+                (void)s_ch_ctrl.push_text(now_us, line);
+                enter(bench_phase::settle, now_us);
+            }
+        } else if (ph == bench_phase::settle && in_phase_us >= k_settle_us) {
+            s_mapping.store(false);
+            motors_on(false);
+            enter(bench_phase::done, now_us);
+            (void)s_ch_ctrl.push_text(now_us, "DONE: python3 tools/map_view.py --cubes");
+        }
+
+        // ---- the robot's track for map_view / path_check (path.csv), every tick of a run
+        if (ph == bench_phase::rest || ph == bench_phase::stand || ph == bench_phase::drive ||
+            ph == bench_phase::spin || ph == bench_phase::settle) {
+            const perabot::control::path_track_output& tr = s_prim.path_track();
+            core::telem_path_sample m{};
+            m.step = static_cast<uint16_t>(run);
+            m.phase = static_cast<uint8_t>(ph);
+            m.limit = static_cast<uint8_t>(tr.limit);
+            m.t_step_us = static_cast<uint32_t>(now_us - run_start_us);
+            m.x_m = pose.x_m;
+            m.y_m = pose.y_m;
+            m.yaw_rad = pose.angle_rad;
+            m.cross_track_m = (ph == bench_phase::drive) ? tr.cross_track_m : 0.0f;
+            m.remaining_m = (ph == bench_phase::drive) ? tr.remaining_m : 0.0f;
+            m.vx_mps = running ? s_prim.twist_vx_mps() : 0.0f;
+            m.omega_radps = running ? s_prim.twist_omega_radps() : 0.0f;
+            m.carrot_x_m = tr.carrot_x_m;
+            m.carrot_y_m = tr.carrot_y_m;
+            m.speed_limit_mps = tr.speed_limit_mps;
+            (void)s_ch_ctrl.push(now_us, core::telem_record_type::path_sample, &m, sizeof(m));
+        }
+
+        // ---- live view in the dashboard / telem_rx.py (100 Hz)
         if (++tick % tuning::telem_ctrl_decimation == 0u) {
             core::telem_ctrl_snapshot s{};
+            s.target_left_mps = tgt_l;
+            s.target_right_mps = tgt_r;
             s.meas_left_mps = ws.left_speed_mps;
             s.meas_right_mps = ws.right_speed_mps;
+            s.duty_left = out.left_duty01;
+            s.duty_right = out.right_duty01;
             s.x_m = pose.x_m;
             s.y_m = pose.y_m;
             s.yaw_rad = pose.angle_rad;
@@ -323,6 +532,7 @@ void ctrl_task(void*) {
         if (imu.timestamp_us > 0ull && now_us >= imu.timestamp_us) win.age(now_us - imu.timestamp_us);
         win.record(period_us, timing::ctrl_period_us, k_ctrl_late_us, s_clock.now_us() - now_us);
         if (win.due(now_us)) {
+            push_health(s_ch_ctrl, now_us, s_motors.health());
             push_health(s_ch_ctrl, now_us, s_encoders.health());
             win.publish(now_us, s_ch_ctrl);
         }
@@ -541,18 +751,44 @@ void imu_task(void*) {
 
 // ---------------------------------------------------------------- SENSOR_IO (core 0)
 void sensor_io_task(void*) {
+    uint32_t last_req_id = 0u;
+    bool stby_applied = false;
     uint64_t prev_us = s_clock.now_us();
     uint64_t last_btn_us = 0ull;
     uint8_t last_buttons = 0xFFu;
     loop_window win{};
     win.window_start_us = prev_us;
-    (void)s_expander.set_stby(false);  // the motors stay off in this bench
+    (void)s_expander.set_stby(false);  // motors off until a run starts
 
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, ticks_at_least_one(k_io_wait_ms));
         const uint64_t now_us = s_clock.now_us();
         const uint64_t period_us = now_us - prev_us;
         prev_us = now_us;
+
+        core::dir_request req{};
+        if (s_dir_req.read(req) && req.req_id != last_req_id) {
+            const uint64_t t0 = s_clock.now_us();
+            core::dir_applied applied{};
+            (void)s_expander.apply_direction(req, applied, t0);
+            const uint64_t t1 = s_clock.now_us();
+            s_dir_applied.write(applied);
+            last_req_id = req.req_id;
+
+            core::telem_dir_event ev{};
+            ev.req_id = req.req_id;
+            ev.latency_us = (t1 >= req.issue_time_us) ? static_cast<uint32_t>(t1 - req.issue_time_us) : 0u;
+            ev.i2c_write_us = static_cast<uint32_t>(t1 - t0);
+            ev.left_dir = static_cast<int8_t>(applied.left_dir);
+            ev.right_dir = static_cast<int8_t>(applied.right_dir);
+            ev.ok = applied.ok ? 1u : 0u;
+            (void)s_ch_io.push(now_us, core::telem_record_type::dir_event, &ev, sizeof(ev));
+        }
+
+        const bool want = s_stby_want.load();
+        if (want != stby_applied && s_expander.set_stby(want)) {
+            stby_applied = want;
+        }
 
         // Touch button 2 (B7) at 50 Hz: a press (released -> touched edge) starts the sequence.
         if (now_us - last_btn_us >= timing::btn_poll_period_us) {
@@ -709,10 +945,14 @@ bool init_hardware() {
         s_pcnt_left.init(pins::pcnt_unit_left, pins::enc_left_a_gpio, pins::enc_left_b_gpio, k_glitch_filter_ns) &&
         s_pcnt_right.init(pins::pcnt_unit_right, pins::enc_right_a_gpio, pins::enc_right_b_gpio, k_glitch_filter_ns);
 
-    // Motors only so their PWM pins are held low; this bench never drives.
     const bool motors_ok = pwm_ok && s_motors.init(&s_pwm_left, &s_pwm_right, &s_dir_req, &s_dir_applied);
     const bool enc_ok = pcnt_ok && s_encoders.init(&s_pcnt_left, &s_pcnt_right, nullptr);
-    if (motors_ok) s_motors.safe();
+    if (motors_ok) {
+        s_motors.set_rail_voltage(tuning::motor_rail_volts);
+        s_motors.set_slew_limit(k_no_slew_duty_per_s);  // wheel_pi output goes straight to the motor
+        s_motors.set_deadband(0.0f, 0.0f);              // stiction is in wheel_pi's ks feedforward
+        s_motors.set_reverse_threshold(tuning::motor_reverse_volts);
+    }
 
     ESP_LOGI(k_tag, "init: abort=%d i2c=%d expander=%d pwm=%d pcnt=%d motors=%d encoders=%d", abort_ok, i2c_ok,
              exp_ok, pwm_ok, pcnt_ok, motors_ok, enc_ok);
@@ -730,25 +970,26 @@ extern "C" void app_main(void) {
     if (!init_hardware()) {
         s_motors.safe();
         s_expander.safe();
-        ESP_LOGE(k_tag, "init failed: nothing will run. Check wiring and the line above.");
+        ESP_LOGE(k_tag, "init failed: nothing will move. Check wiring and the line above.");
         return;
     }
 
     s_link_ok = s_link.init(k_ssid, k_password, tuning::telem_udp_port);
     if (s_link_ok) {
-        ESP_LOGI(k_tag, "DEBUG build: WiFi telemetry on. Start the dashboard (run.ps1 -NoFake).");
+        ESP_LOGI(k_tag, "DEBUG build: WiFi telemetry on. Start the dashboard (./run.sh --no-fake).");
     } else {
 #if defined(CONFIG_PERABOT_TELEM_WIFI)
         ESP_LOGE(k_tag, "WiFi init failed (empty SSID in sdkconfig.wifi?). UART summaries only.");
 #else
-        ESP_LOGE(k_tag, "competition build: radio not built in. This bench needs WiFi: use tools/debug.ps1.");
+        ESP_LOGE(k_tag, "competition build: radio not built in. This bench needs WiFi: use tools/debug.sh.");
 #endif
     }
-    ESP_LOGI(k_tag, "standing map: touch B7, 2 s rest, 10 s mapping. Map frame = the robot at the touch.");
+    ESP_LOGI(k_tag, "moving map: touch B7: 2 s rest, 3 s standing map, path at %.2f m/s, 360 deg spin at %.1f rad/s.",
+             static_cast<double>(k_drive_mps), static_cast<double>(k_turn_radps));
 
-    // SENSOR_IO first: STBY low before anything else runs.
+    // SENSOR_IO first: STBY low before anything else runs, and its handle exists before CTRL can notify it.
     (void)xTaskCreatePinnedToCore(sensor_io_task, "SENSOR_IO", timing::stack_bytes_sensor_io, nullptr,
-                                  timing::prio_sensor_io, nullptr, timing::core_io_and_mission);
+                                  timing::prio_sensor_io, &s_sensor_io_handle, timing::core_io_and_mission);
     (void)xTaskCreatePinnedToCore(imu_task, "IMU", timing::stack_bytes_imu, nullptr, timing::prio_imu, nullptr,
                                   timing::core_io_and_mission);
     (void)xTaskCreatePinnedToCore(lidar_task, "LIDAR", timing::stack_bytes_lidar, nullptr, timing::prio_lidar,

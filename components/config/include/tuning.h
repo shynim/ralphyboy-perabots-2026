@@ -115,7 +115,10 @@ inline constexpr int16_t map_miss_evidence = 1;
 inline constexpr int16_t map_occupied_evidence = 5;
 inline constexpr int16_t map_evidence_max = 30;          // a solid cube needs ~30 clear rays to fade
 inline constexpr int16_t map_evidence_min = -10;
-inline constexpr float map_max_range_m = 1.5f;           // further returns only clear (angle error x range)
+// 6b-4 (5 Dec): the scan plane (7.8 cm) is ~2 cm under the 10 cm cube tops and slightly tilted: past ~0.6 m beams
+// pass over black cubes and the wall echo behind cleared a mapped cube away. Trust close range only: hits within
+// 0.6 m (black cubes echoed to 0.60-0.63 m), further returns clear only up to 0.6 m. Was 1.5.
+inline constexpr float map_max_range_m = 0.6f;           // further returns only clear, up to this
 inline constexpr float map_ray_keep_m = 0.04f;           // rays do not clear cells this close to their return
 inline constexpr float map_max_turn_rate_radps = 1.0f;   // no mapping while turning faster (timing error)
 // LiDAR point time vs pose time, step 6b-2 spin test (5 Dec, tools/lidar_timing.py): CCW +18.9, CW +17.5 ms. Positive:

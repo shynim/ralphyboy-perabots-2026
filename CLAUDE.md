@@ -36,10 +36,10 @@ The design source is the "PeraBots Robot Software Architecture" doc plus arch.md
 ```
 CMakeLists.txt        EXTRA_COMPONENT_DIRS: config core perabot_hal drivers perception control estimation
                       (planning mission system are commented out)
-main/main.cpp         the CURRENT bench under test (now: still the 6b-3 standing map; next = 6b-4 moving map, not written).
+main/main.cpp         the CURRENT bench under test (now: the 6b-4 moving map, PASSED; next = step 7, A* on the live map).
                       6b-1 PASSED (apps/l2_lidar_calib -> geometry.h lidar_pose/sign), 6b-2 PASSED (apps/l2_lidar_timing
-                      -> tuning.h lidar_point_time_offset_us 18200), 6b-3 done (apps/l2_standing_map, see Perception
-                      note below). Workflow: develop a bench in main/, once it passes
+                      -> tuning.h lidar_point_time_offset_us 18200), 6b-3 done (apps/l2_standing_map), 6b-4 PASSED
+                      (apps/l2_moving_map), see the 6b-3 / 6b-4 notes below. Workflow: develop a bench in main/, once it passes
                       copy it to apps/<name>/main/main.cpp.
 apps/<name>/          standalone IDF projects using ../../components + root sdkconfig.defaults:
                       l0_boot_expander, l1_imu_bench, l1_lidar_bench, l1_motors_encoders (PASSED 3 Dec;
@@ -54,7 +54,8 @@ apps/<name>/          standalone IDF projects using ../../components + root sdkc
                       turns <= 0.5 deg, 10-turn spin square by eye = BNO085 scale exact, square closes 5 mm; record
                       type 11 -> tools/motion_check.py); l2_path (step 5b, PASSED 5 Dec: L / dogleg / replan,
                       ends 3 mm, <= 2.2 mm off path, record type 12 -> tools/path_check.py); l2_standing_map
-                      (step 6b-3, 5 Dec: white-faced cubes 4/5 + 0 phantom cells, black cubes 1/5);
+                      (step 6b-3, 5 Dec: white-faced cubes 4/5 + 0 phantom cells, black cubes 1/5); l2_moving_map
+                      (step 6b-4, PASSED 5 Dec: black cubes 4/5, 0 phantom, 9.4 mm, path end 3 mm; record 12 = track);
                       ultrasonic bench was never committed)
 tools/lidar_radar.py  live LiDAR radar plot for l1_lidar_bench radar mode
 tools/telem_rx.py     WiFi telemetry viewer/logger (beacon discovery, live plot, CSVs in telem_logs/)
@@ -144,6 +145,13 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
   tools/lidar_pose_spin.py = 7, 0 mm (was 9, 11 from 6b-1 tape; user trusts the spin fit). Range scale OPEN: cubes
   say ~2.5 % short, 6b-1's drive said 2.3 % long (maybe a constant offset). map_view's mean error is quantised by
   the 25 mm cells; fit faces from points.csv for mm-level numbers.
+- 6b-4 moving map (5 Dec, PASSED): path past the cubes + 360 deg spin at 0.8 rad/s (under the 1 rad/s map gate).
+  With 1.5 m map range a mapped black cube was ERASED during the spin: beams pass over black cubes past ~0.6 m (scan
+  plane 7.8 cm vs 10 cm cube tops, LiDAR slightly tilted, user confirmed) and the wall echo behind cleared it.
+  -> `tuning::map_max_range_m` 1.5 -> 0.6 (hits only within 0.6 m, further returns clear only to 0.6 m): 4/5 seen,
+  0 phantom. The LiDAR is blind under 15 cm (`lidar_min_range_m`): a cube passed 12-14 cm away stays unmapped unless
+  seen earlier -> ultrasonics (user's fallback plan). test_map_builder pins its far-cube cases to 1.5 m and adds a
+  case at the robot's range.
 - Step 6b plan (agreed 5 Dec, NOT started; the user has 10 cm black cubes + a board): new bench in main/ = 5b path
   bench + LIDAR task + PERCEPT task (map_builder fed the shared pose_history written by CTRL), telem type 13 map rows
   + type 14 points (telem_rx.py already decodes them, viewer tools/map_view.py --cubes). Sub-steps, one at a time:

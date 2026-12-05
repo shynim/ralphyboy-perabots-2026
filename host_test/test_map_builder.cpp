@@ -146,6 +146,9 @@ struct sim_opts {
     float gate_radps = 1.0f;
     bool spurious = false;
     const char* dump = nullptr;
+    // The sim's cubes stand up to 2 m away: the cases below test the mapping maths at the old 1.5 m reach;
+    // the robot trusts only tuning::map_max_range_m (0.6 m since 6b-4), checked by its own case.
+    float max_range_m = 1.5f;
 };
 
 result run(const sim_opts& o) {
@@ -157,6 +160,9 @@ result run(const sim_opts& o) {
     p.max_turn_rate_radps = o.gate_radps;
     const bool ok = mb.init(0.0f, 0.0f, k_cell, 49u, 98u, true, p);
     assert(ok);
+    perabot::perception::occupancy_params gp = mb.grid().params();
+    gp.max_range_m = o.max_range_m;
+    mb.grid().set_params(gp);
     static pose_history hist;
     hist.clear();
     const double t0 = 1.0;  // time base (no zero timestamps)
@@ -354,12 +360,19 @@ int main() {
     const result f = run(sp);
     report("1 % false returns", f);
 
+    sim_opts rr{};
+    rr.spurious = true;
+    rr.max_range_m = perabot::config::tuning::map_max_range_m;
+    const result g = run(rr);
+    report("robot range (tuning), 1 % false", g);
+
     assert(a.false_cells == 0 && a.seen_cubes >= 2);
     assert(b.false_cells == 0 && b.seen_cubes == k_ncubes);
     assert(e.false_cells == 0 && e.seen_cubes == k_ncubes);
     assert(f.false_cells == 0 && f.seen_cubes == k_ncubes);
     assert(g0.false_cells == 0 && g0.mean_dist_m < 0.012f);
     assert(b.mean_dist_m < 0.012f && e.mean_dist_m < 0.012f);
+    assert(g.false_cells == 0 && g.mean_dist_m < 0.012f);  // short reach: fewer cubes, never false ones
     std::printf("test_map_builder passed\n");
     return 0;
 }
