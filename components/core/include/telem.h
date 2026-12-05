@@ -28,6 +28,7 @@ enum class telem_record_type : uint8_t {
     wheel_loop_sample = 9,
     calib_sample = 10,
     motion_sample = 11,
+    path_sample = 12,
 };
 
 // record_type 1: one CTRL tick. Pose fields stay 0 until the estimator runs in CTRL.
@@ -201,6 +202,25 @@ struct telem_motion_sample {
     float volts_right;
 };
 static_assert(sizeof(telem_motion_sample) == config::tuning::log_payload_bytes, "motion sample must fill the payload");
+
+// record_type 12: path bench (L2 step 5b), one per CTRL tick: follow_path with the path_follower tracker.
+struct telem_path_sample {
+    uint16_t step;            // 1..N while a path runs, rests or waits after it; 0 before the first
+    uint8_t phase;            // 0 waiting, 1 run, 2 rest, 3 wait for touch, 4 done, 5 halted
+    uint8_t limit;            // bits 0-6: control::path_limit; bit 7: the path was replaced (replan) this step
+    uint32_t t_step_us;       // since this step started
+    float x_m;                // pose_estimator pose
+    float y_m;
+    float yaw_rad;
+    float cross_track_m;      // + = robot left of the path
+    float remaining_m;        // along the path to the goal
+    float vx_mps;             // primitive twist command
+    float omega_radps;
+    float carrot_x_m;
+    float carrot_y_m;
+    float speed_limit_mps;    // smallest limit before the accel ramp
+};
+static_assert(sizeof(telem_path_sample) == config::tuning::log_payload_bytes, "path sample must fill the payload");
 
 // record_type 3: short event text, NUL-terminated within the payload.
 inline constexpr size_t k_telem_text_max = config::tuning::log_payload_bytes;

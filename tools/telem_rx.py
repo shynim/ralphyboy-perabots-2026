@@ -63,6 +63,9 @@ TYPES[10] = ("calib", struct.Struct("<H2BI9fI"),
 TYPES[11] = ("motion", struct.Struct("<H2BI10f"),
              ["step", "phase", "kind", "t_step_us", "x_m", "y_m", "yaw_rad", "ref_yaw_rad", "vx_mps", "omega_radps",
               "target_left_mps", "target_right_mps", "volts_left", "volts_right"])
+TYPES[12] = ("path", struct.Struct("<H2BI10f"),
+             ["step", "phase", "limit", "t_step_us", "x_m", "y_m", "yaw_rad", "cross_track_m", "remaining_m", "vx_mps",
+              "omega_radps", "carrot_x_m", "carrot_y_m", "speed_limit_mps"])
 # loop_stats items / max_age_us / extra meaning per task (see main.cpp fields_for)
 STAT_FIELDS = {"CTRL": ("cycles", "imu age", "obstacle age"), "IO": ("sonars", "sonar age", "sonar step"),
                "IMU": ("samples", "sample age", "max gap"), "LIDAR": ("sectors", None, "rpm x10"),

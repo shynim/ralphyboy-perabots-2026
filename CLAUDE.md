@@ -35,8 +35,8 @@ The design source is the "PeraBots Robot Software Architecture" doc plus arch.md
 ```
 CMakeLists.txt        EXTRA_COMPONENT_DIRS: config core perabot_hal drivers perception control estimation
                       (planning mission system are commented out)
-main/main.cpp         the CURRENT bench under test (now: L2 step 4c-2b motion bench, PASSED 5 Dec, saved as
-                      apps/l2_motion; next is L2 step 5). Workflow: develop a bench in
+main/main.cpp         the CURRENT bench under test (now: L2 step 5b path bench, PASSED 5 Dec, saved as apps/l2_path;
+                      next is L2 step 6, perception / obstacles). Workflow: develop a bench in
                       main/, once it passes copy it to apps/<name>/main/main.cpp.
 apps/<name>/          standalone IDF projects using ../../components + root sdkconfig.defaults:
                       l0_boot_expander, l1_imu_bench, l1_lidar_bench, l1_motors_encoders (PASSED 3 Dec;
@@ -49,7 +49,8 @@ apps/<name>/          standalone IDF projects using ../../components + root sdkc
                       l2_odom_calib (step 4c-1, PASSED 5 Dec: per-wheel diameters, track, IMU sign; record type 10
                       -> tools/calib_fit.py); l2_motion (step 4c-2b, PASSED 5 Dec: profiled drive + line hold,
                       turns <= 0.5 deg, 10-turn spin square by eye = BNO085 scale exact, square closes 5 mm; record
-                      type 11 -> tools/motion_check.py);
+                      type 11 -> tools/motion_check.py); l2_path (step 5b, PASSED 5 Dec: L / dogleg / replan,
+                      ends 3 mm, <= 2.2 mm off path, record type 12 -> tools/path_check.py);
                       ultrasonic bench was never committed)
 tools/lidar_radar.py  live LiDAR radar plot for l1_lidar_bench radar mode
 tools/telem_rx.py     WiFi telemetry viewer/logger (beacon discovery, live plot, CSVs in telem_logs/)
@@ -85,7 +86,7 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
 **drivers**: `expander_driver(init(bus,addr,…) step set_trigger set_stby apply_direction read_port_b_inputs shadow_port*)`; `imu_driver(init(uart,mbox) set_calibration step latest)`; `lidar_driver(init(uart,pwm,triple_buffer*,obs) set_angle_calib step latest latest_obstacle_summary current_rpm motor_duty)`; `sonar_array_driver(init(expander,…) set_schedule step latest(id) health(id))`; `encoders_driver(init set_geometry step→wheel_sample)`; `motor_driver(init set_rail_voltage set_deadband set_slew_limit apply_wheel_targets→motor_step_output applied_*_dir)`. All have `health()` and `safe()`.
 **estimation**: `pose_estimator(init step(dt,…)→pose latest)`, `pose_history(push sample_at newest oldest size clear)`, capacity 256.
 **perception**: `scan_assembler`/`deskew` (`set_lidar_extrinsics`, `assemble_sector`/`deskew_sector_to_trial_frame`); free fns `init_occupancy update_occupancy_from_lidar update_occupancy_from_sonar inflate_occupancy build_obstacle_summary`, `cell_state`.
-**control**: `wheel_pi(set_gains reset step)`, `path_follower(set_params compute_pursuit_target→pursuit_output)`, `governor(set_limits clear_stop_latch filter_target→wheel_target)` + `governor_status`, `primitives(set_config start_stop start_drive_distance start_turn_to start_follow_path update_path step→primitive_output)` with its own `primitive_kind/primitive_status` enums.
+**control**: `wheel_pi(set_gains reset step)`, `path_follower(set_params compute_pursuit_target→pursuit_output; step 5 tracker: set_path replace_path track→path_track_output, path_limit)`, `governor(set_limits clear_stop_latch filter_target→wheel_target)` + `governor_status`, `primitives(set_config start_stop start_drive_distance start_turn_to start_follow_path update_path step→primitive_output)` with its own `primitive_kind/primitive_status` enums.
 **planning**: `plan_astar_bounded(...)→astar_result`, `plan_gap_fallback(...)`.
 
 ## Known deviations / cleanup candidates (raise them with the user, don't fix unasked)
@@ -115,4 +116,12 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
   `pose_estimator::set_wheel_scale(m/count L, R)`: distance from counts (heading still from the IMU).
   4c-2b: drive also holds the start LINE (ref heading leans by `line_kp_rad_per_m` x sideways offset, max 3 deg);
   turn tolerance 0.5 deg (1 deg let turns park ~0.7 deg over).
+- Path following (5 Dec, step 5a, host sim only): `follow_path` now uses `path_follower::track` (own copy of the
+  path, forward-only progress, lookahead 5-12 cm with speed, corner caps + braking pass with a one-lookahead lead,
+  goal approach v <= min(sqrt(2ad), 4 d)). Corners > 30 deg (`tuning::path_sharp_corner_rad`) are stop + turn on
+  the spot, not rounded: rounding 45 deg cut 13-20 mm vs ~1-1.5 cm margin after the 9 cm inflation (rulebook
+  scores collisions). A* is 8-connected (45 deg corners, zig-zags on shallow slopes). Test: host_test/test_path_track.
+  Floor-tested 5 Dec (5b). OPEN for step 6/7: turn-on-the-spot sweeps 10.5 cm (`max_safe_turn_in_place_radius_m`)
+  but obstacles are inflated 9 cm, so a pivot on a corner point at the inflation edge can clip a cube by ~1.5 cm:
+  the planner must keep pivot points >= 10.5 cm clear (or check them).
 - Bench tasks use `vTaskDelay`-style loops, not the GPTimer + notify the arch specifies (fine for benches; `system/` must use GPTimer).

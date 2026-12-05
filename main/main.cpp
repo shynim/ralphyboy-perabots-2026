@@ -1,17 +1,18 @@
-// L2 step 4c-2b: motion bench. The Trial 1 control chain: encoders + IMU -> pose_estimator -> primitives (profiled
-// drive with heading + line hold, profiled turn with IMU feedback) -> wheel targets -> wheel_pi x2 -> motors.
-// ROBOT ON THE FLOOR: ~1.3 m straight clear, a start line and a straight floor line (tape). Touch B7 to start.
-// ABORT (GPIO0) stops everything.
+// L2 step 5b: path bench. The Trial 1 control chain on paths: encoders + IMU -> pose_estimator -> follow_path
+// (path_follower tracker: lookahead pursuit, corner / goal speed limits, stop + turn on the spot at corners > 30 deg)
+// -> wheel targets -> wheel_pi x2 -> motors.
+// ROBOT ON THE FLOOR, ~1.3 m x 0.5 m clear. Paths are relative to where the robot stands when you touch B7
+// (x = straight ahead, y = to its left). Tape each one on the floor. ABORT (GPIO0) stops everything.
 //
-// Sequence (it stops after most steps so you can measure; touch B7 to go on):
-//   A  1 m forward + 1 m back, three times WITHOUT re-placing; then measure how far it crept from the start mark
-//   B  turn +90, -90, +180, -180 (check against the floor line after each)
-//   S  10-turn spin (+3600 deg by the IMU): an IMU scale error x10, check against the floor line
-//   C  0.5 m square with left turns, back to the start mark (measure the offset and angle)
-// Check: python tools/motion_check.py
+// Sequence (it stops after each path so you can measure; touch B7 to go on):
+//   P1  L:       0.6 m ahead, 90 deg left corner, 0.4 m on                        -> goal (0.60, 0.40)
+//   P2  dogleg:  0.25 m, 45 deg out to y 0.20, 0.30 m along, 45 deg back, 0.25 m  -> goal (1.20, 0.00)
+//   P3  replan:  starts on a 1.2 m straight; 0.40 m in it gets a new path with a 0.15 m sidestep
+//                (0.50, 0) -> (0.65, 0.15) -> (1.20, 0.15)                         -> goal (1.20, 0.15)
+// Check: python tools/path_check.py --plot
 //
-// CTRL (core 1, 5 ms): encoders, IMU mailbox -> pose_estimator -> primitives -> wheel_pi -> motor_driver; one motion
-//   record per tick and a summary line per step (in the step's own frame).
+// CTRL (core 1, 5 ms): encoders, IMU mailbox -> pose_estimator -> primitives -> wheel_pi -> motor_driver; one path
+//   record per tick and a summary line per path (end error vs the goal in the start frame, worst cross-track).
 // SENSOR_IO (core 0): sole I2C owner: dir_request -> port B -> dir_applied, STBY, touch button 2 on B7.
 // IMU (core 0, 5 ms): BNO085 UART-RVC -> mailbox. TELEM (core 0): WiFi to tools/telem_rx.py + UART text.
 
@@ -62,7 +63,7 @@ namespace core = perabot::core;
 namespace hal = perabot::hal;
 namespace drivers = perabot::drivers;
 
-constexpr const char* k_tag = "l2_motion";
+constexpr const char* k_tag = "l2_path";
 constexpr uint32_t k_ctrl_period_ms = 5u;
 constexpr uint32_t k_io_wait_ms = 5u;              // SENSOR_IO also wakes on its own every 5 ms
 constexpr uint64_t k_ctrl_late_us = 6000ull;
@@ -82,41 +83,45 @@ constexpr const char* k_password = "";
 #endif
 
 // ---------------------------------------------------------------- test sequence
-enum class step_kind : uint8_t { drive = 0, turn = 1 };
+enum class step_kind : uint8_t { drive = 0, turn = 1, path = 2 };
 
 struct bench_step {
     const char* name;
     step_kind kind;
-    float amount;        // drive: metres (signed); turn: degrees (signed, turned that way)
+    float amount;        // drive: metres (signed); turn: degrees (signed, turned that way); path: k_paths index
     const char* prompt;  // after the step: stop and wait for touch B7 with this text; nullptr = go on
 };
 
 constexpr float k_drive_mps = 0.30f;
 
+// Paths in the start frame (x ahead, y left), metres. Mirrored in tools/path_check.py.
+struct path_template {
+    const float* x;
+    const float* y;
+    uint8_t n;
+    float replan_at_m;           // > 0: after this far along x, switch to the replan path
+};
+constexpr float k_l_x[] = {0.0f, 0.60f, 0.60f};
+constexpr float k_l_y[] = {0.0f, 0.0f, 0.40f};
+constexpr float k_dog_x[] = {0.0f, 0.25f, 0.45f, 0.75f, 0.95f, 1.20f};
+constexpr float k_dog_y[] = {0.0f, 0.0f, 0.20f, 0.20f, 0.0f, 0.0f};
+constexpr float k_straight_x[] = {0.0f, 1.20f};  // expanded to 2.5 cm points (like A* cells) when it starts
+constexpr float k_straight_y[] = {0.0f, 0.0f};
+constexpr float k_side_x[] = {0.40f, 0.50f, 0.65f, 1.20f};
+constexpr float k_side_y[] = {0.0f, 0.0f, 0.15f, 0.15f};
+constexpr path_template k_paths[] = {
+    {k_l_x, k_l_y, 3u, 0.0f},
+    {k_dog_x, k_dog_y, 6u, 0.0f},
+    {k_straight_x, k_straight_y, 2u, 0.40f},
+};
+constexpr path_template k_replan_path = {k_side_x, k_side_y, 4u, 0.0f};
+constexpr float k_point_step_m = 0.025f;
+constexpr uint64_t k_path_timeout_us = 30000000ull;
+
 constexpr bench_step k_steps[] = {
-    // A: 1 m forward and back x3, no re-placing: only the creep from the start mark after 6 m is measured.
-    {"A1 fwd", step_kind::drive, 1.0f, nullptr},
-    {"A1 back", step_kind::drive, -1.0f, nullptr},
-    {"A2 fwd", step_kind::drive, 1.0f, nullptr},
-    {"A2 back", step_kind::drive, -1.0f, nullptr},
-    {"A3 fwd", step_kind::drive, 1.0f, nullptr},
-    {"A3 back", step_kind::drive, -1.0f, "MEASURE creep from mark, line up, touch"},
-    // B: turns in place, each checked against the floor line.
-    {"B +90", step_kind::turn, 90.0f, "CHECK angle vs line (90), touch"},
-    {"B -90", step_kind::turn, -90.0f, "CHECK angle vs line (0), touch"},
-    {"B +180", step_kind::turn, 180.0f, "CHECK angle vs line (180), touch"},
-    {"B -180", step_kind::turn, -180.0f, "CHECK angle vs line (0), touch"},
-    // S: 10 full turns. A 0.5 % IMU scale error would end 18 deg off; 0.1 % about 4 deg.
-    {"S spin", step_kind::turn, 3600.0f, "CHECK angle vs line, start mark, touch"},
-    // C: 0.5 m square, left turns, back to the start.
-    {"C1", step_kind::drive, 0.5f, nullptr},
-    {"C1 L", step_kind::turn, 90.0f, nullptr},
-    {"C2", step_kind::drive, 0.5f, nullptr},
-    {"C2 L", step_kind::turn, 90.0f, nullptr},
-    {"C3", step_kind::drive, 0.5f, nullptr},
-    {"C3 L", step_kind::turn, 90.0f, nullptr},
-    {"C4", step_kind::drive, 0.5f, nullptr},
-    {"C4 L", step_kind::turn, 90.0f, "MEASURE offset + angle from the mark"},
+    {"P1 L", step_kind::path, 0.0f, "MEASURE end vs goal mark, place for P2, touch"},
+    {"P2 dogleg", step_kind::path, 1.0f, "MEASURE end vs goal mark, place for P3, touch"},
+    {"P3 replan", step_kind::path, 2.0f, "MEASURE end vs goal mark (1.20, 0.15)"},
 };
 constexpr uint32_t k_step_count = sizeof(k_steps) / sizeof(k_steps[0]);
 constexpr uint64_t k_rest_us = 300000ull;        // between steps that do not wait
@@ -145,9 +150,9 @@ perabot::control::primitive_config primitive_cfg() {
     c.max_angular_radps = tuning::max_turn_rate_radps;
     c.linear_accel_mps2 = tuning::max_accel_mps2;
     c.angular_accel_radps2 = tuning::turn_accel_radps2;
-    c.dist_tolerance_m = 0.025f;
+    c.dist_tolerance_m = tuning::path_goal_tol_m;
     c.yaw_tolerance_rad = tuning::turn_heading_tol_rad;
-    c.lookahead_m = tuning::pursuit_lookahead_min_m;
+    c.lookahead_m = tuning::pursuit_lookahead_max_m;
     c.default_timeout_us = 15000000ull;
     c.heading_kp_per_s = tuning::heading_kp_per_s;
     c.max_heading_corr_radps = tuning::max_heading_corr_radps;
@@ -155,7 +160,37 @@ perabot::control::primitive_config primitive_cfg() {
     c.finish_timeout_s = tuning::primitive_finish_timeout_s;
     c.line_kp_rad_per_m = tuning::line_kp_rad_per_m;
     c.max_line_corr_rad = tuning::max_line_corr_rad;
+    c.path_lookahead_min_m = tuning::pursuit_lookahead_min_m;
+    c.max_lat_accel_mps2 = tuning::path_max_lat_accel_mps2;
+    c.path_goal_gain_per_s = tuning::path_goal_gain_per_s;
+    c.path_sharp_corner_rad = tuning::path_sharp_corner_rad;
     return c;
+}
+
+// World-frame path from a template: rotate / shift by the start pose; straight segments longer than
+// k_point_step_m are cut into points (what A* hands over). The tracker copies it, so one buffer is enough.
+float s_path_x[tuning::max_path_points];
+float s_path_y[tuning::max_path_points];
+
+size_t build_path(const path_template& t, const core::pose& start) {
+    const float c = std::cos(start.angle_rad);
+    const float sn = std::sin(start.angle_rad);
+    size_t n = 0u;
+    for (uint8_t i = 0u; i < t.n; ++i) {
+        const uint32_t parts =
+            (i == 0u) ? 1u
+                      : static_cast<uint32_t>(std::ceil(std::hypot(t.x[i] - t.x[i - 1u], t.y[i] - t.y[i - 1u]) /
+                                                        (k_point_step_m * 1.0001f)));
+        for (uint32_t k = 1u; k <= parts && n < tuning::max_path_points; ++k) {
+            const float f = static_cast<float>(k) / static_cast<float>(parts);
+            const float lx = (i == 0u) ? t.x[0] : t.x[i - 1u] + f * (t.x[i] - t.x[i - 1u]);
+            const float ly = (i == 0u) ? t.y[0] : t.y[i - 1u] + f * (t.y[i] - t.y[i - 1u]);
+            s_path_x[n] = start.x_m + c * lx - sn * ly;
+            s_path_y[n] = start.y_m + sn * lx + c * ly;
+            ++n;
+        }
+    }
+    return n;
 }
 
 // ---------------------------------------------------------------- shared state
@@ -270,6 +305,9 @@ void ctrl_task(void*) {
     uint64_t step_start_us = 0ull;
     core::pose start_pose{};
     float turned_rad = 0.0f;  // summed tick by tick: a 3600 deg spin does not wrap away
+    bool replanned = false;
+    float max_cross_m = 0.0f;
+    core::pose path_goal{};   // world frame, for the summary
     float prev_yaw_rad = 0.0f;
     core::imu_sample imu{};
     s_pi_left.set_gains(wheel_gains());
@@ -314,7 +352,7 @@ void ctrl_task(void*) {
             rest_us = k_first_rest_us;
             s_stby_want.store(true);
             xTaskNotifyGive(s_sensor_io_handle);
-            (void)s_ch_ctrl.push_text(now_us, "START: A 1 m x3, B turns, S spin, C square");
+            (void)s_ch_ctrl.push_text(now_us, "START: P1 L, P2 dogleg, P3 replan");
         }
         if (ph == bench_phase::wait_touch && touched) {
             ph = bench_phase::rest;
@@ -328,7 +366,15 @@ void ctrl_task(void*) {
                 const bench_step& st = k_steps[step_idx];
                 start_pose = pose;
                 turned_rad = 0.0f;
-                if (st.kind == step_kind::drive) {
+                replanned = false;
+                max_cross_m = 0.0f;
+                if (st.kind == step_kind::path) {
+                    const path_template& t = k_paths[static_cast<size_t>(st.amount)];
+                    const size_t n = build_path(t, pose);
+                    path_goal.x_m = s_path_x[n - 1u];
+                    path_goal.y_m = s_path_y[n - 1u];
+                    s_prim.start_follow_path(s_path_x, s_path_y, n, k_drive_mps, now_us, k_path_timeout_us);
+                } else if (st.kind == step_kind::drive) {
                     s_prim.start_drive_distance(pose, st.amount, k_drive_mps, now_us);
                 } else {
                     // Timeout: profile time + 10 s (the 10-turn spin takes ~32 s).
@@ -356,7 +402,24 @@ void ctrl_task(void*) {
         const bench_step& cur = k_steps[(step_idx < k_step_count) ? step_idx : k_step_count - 1u];
         perabot::control::primitive_output po{};
         if (ph == bench_phase::run) {
+            // P3: a "new plan" arrives once the robot is replan_at_m along the start line.
+            if (cur.kind == step_kind::path && !replanned) {
+                const path_template& t = k_paths[static_cast<size_t>(cur.amount)];
+                const float along = (pose.x_m - start_pose.x_m) * std::cos(start_pose.angle_rad) +
+                                    (pose.y_m - start_pose.y_m) * std::sin(start_pose.angle_rad);
+                if (t.replan_at_m > 0.0f && along >= t.replan_at_m) {
+                    const size_t n = build_path(k_replan_path, start_pose);
+                    path_goal.x_m = s_path_x[n - 1u];
+                    path_goal.y_m = s_path_y[n - 1u];
+                    s_prim.update_path(s_path_x, s_path_y, n);
+                    replanned = true;
+                    (void)s_ch_ctrl.push_text(now_us, "replan: new path with a sidestep");
+                }
+            }
             po = s_prim.step(pose, dt_s, now_us);
+            if (cur.kind == step_kind::path) {
+                max_cross_m = std::fmax(max_cross_m, std::fabs(s_prim.path_track().cross_track_m));
+            }
         }
         const bool running = (ph == bench_phase::run) && po.status == perabot::control::primitive_status::running;
         const float tgt_l = running ? po.target.left_speed_mps : 0.0f;
@@ -390,7 +453,26 @@ void ctrl_task(void*) {
         }
 
         // ---- one record per tick while the sequence runs
-        if (ph == bench_phase::run || ph == bench_phase::rest || ph == bench_phase::wait_touch) {
+        if ((ph == bench_phase::run || ph == bench_phase::rest || ph == bench_phase::wait_touch) &&
+            cur.kind == step_kind::path) {
+            const perabot::control::path_track_output& tr = s_prim.path_track();
+            core::telem_path_sample m{};
+            m.step = static_cast<uint16_t>(ph == bench_phase::run ? step_idx + 1u : step_idx);
+            m.phase = static_cast<uint8_t>(ph);
+            m.limit = static_cast<uint8_t>(static_cast<uint8_t>(tr.limit) | (replanned ? 0x80u : 0u));
+            m.t_step_us = static_cast<uint32_t>(now_us - step_start_us);
+            m.x_m = pose.x_m;
+            m.y_m = pose.y_m;
+            m.yaw_rad = pose.angle_rad;
+            m.cross_track_m = tr.cross_track_m;
+            m.remaining_m = tr.remaining_m;
+            m.vx_mps = running ? s_prim.twist_vx_mps() : 0.0f;
+            m.omega_radps = running ? s_prim.twist_omega_radps() : 0.0f;
+            m.carrot_x_m = tr.carrot_x_m;
+            m.carrot_y_m = tr.carrot_y_m;
+            m.speed_limit_mps = tr.speed_limit_mps;
+            (void)s_ch_ctrl.push(now_us, core::telem_record_type::path_sample, &m, sizeof(m));
+        } else if (ph == bench_phase::run || ph == bench_phase::rest || ph == bench_phase::wait_touch) {
             core::telem_motion_sample m{};
             m.step = static_cast<uint16_t>(ph == bench_phase::run ? step_idx + 1u : step_idx);
             m.phase = static_cast<uint8_t>(ph);
@@ -423,7 +505,19 @@ void ctrl_task(void*) {
             char c[32];
             char line[160];  // worst case for the compiler; real lines are < 47 chars (push_text keeps 47)
             const char* st = (po.status == perabot::control::primitive_status::completed) ? "ok" : "TIMEOUT";
-            if (cur.kind == step_kind::drive) {
+            if (cur.kind == step_kind::path) {
+                // End error vs the goal in the start frame (+ = past it / left of it), robot's own estimate.
+                const float ex = pose.x_m - path_goal.x_m;
+                const float ey = pose.y_m - path_goal.y_m;
+                fmt_tenths(a, sizeof(a), tenths((ex * c0 + ey * s0) * 1000.0f));
+                fmt_tenths(b, sizeof(b), tenths((-ex * s0 + ey * c0) * 1000.0f));
+                fmt_tenths(c, sizeof(c), tenths(max_cross_m * 1000.0f));
+                std::snprintf(line, sizeof(line), "s%" PRIu32 " end %s %s mm, cross max %s %s", step_idx + 1u, a, b, c,
+                              st);
+                (void)along;
+                (void)side;
+                (void)dyaw_deg;
+            } else if (cur.kind == step_kind::drive) {
                 fmt_tenths(a, sizeof(a), tenths(along * 1000.0f));
                 fmt_tenths(b, sizeof(b), tenths(side * 1000.0f));
                 fmt_tenths(c, sizeof(c), tenths(dyaw_deg));
@@ -752,13 +846,15 @@ extern "C" void app_main(void) {
 #if defined(CONFIG_PERABOT_TELEM_WIFI)
         ESP_LOGE(k_tag, "WiFi init failed (empty SSID in sdkconfig.wifi?). UART summaries only.");
 #else
-        ESP_LOGI(k_tag, "competition build: radio not built in. UART summaries only (no motion_check.py data).");
+        ESP_LOGI(k_tag, "competition build: radio not built in. UART summaries only (no path_check.py data).");
 #endif
     }
-    ESP_LOGI(k_tag, "Motion bench: %u steps. heading kp %.1f /s, turn tol %.1f deg, drive %.2f m/s. Touch B7.",
-             static_cast<unsigned>(k_step_count), static_cast<double>(tuning::heading_kp_per_s),
-             static_cast<double>(tuning::turn_heading_tol_rad * core::k_rad_to_deg), static_cast<double>(k_drive_mps));
-    ESP_LOGI(k_tag, "Summary per step: drive = along / side mm + yaw change deg; turn = turned deg + error");
+    ESP_LOGI(k_tag, "Path bench: %u paths at %.2f m/s, lookahead %.0f-%.0f mm, corners > %.0f deg stop + turn. Touch B7.",
+             static_cast<unsigned>(k_step_count), static_cast<double>(k_drive_mps),
+             static_cast<double>(tuning::pursuit_lookahead_min_m * 1000.0f),
+             static_cast<double>(tuning::pursuit_lookahead_max_m * 1000.0f),
+             static_cast<double>(tuning::path_sharp_corner_rad * core::k_rad_to_deg));
+    ESP_LOGI(k_tag, "Summary per path: end error vs goal mm (along, left) in the start frame + worst cross-track");
 
     // SENSOR_IO first so its handle exists before CTRL can notify it.
     (void)xTaskCreatePinnedToCore(sensor_io_task, "SENSOR_IO", timing::stack_bytes_sensor_io, nullptr,

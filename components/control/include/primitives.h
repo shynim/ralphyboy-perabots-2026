@@ -35,9 +35,9 @@ struct primitive_config {
     float max_angular_radps;
     float linear_accel_mps2;
     float angular_accel_radps2;
-    float dist_tolerance_m;      // follow_path goal tolerance
+    float dist_tolerance_m;      // follow_path: done this close to the goal (along the path or straight line)
     float yaw_tolerance_rad;     // turn_to finish
-    float lookahead_m;
+    float lookahead_m;           // follow_path lookahead at full speed
     uint64_t default_timeout_us;
     float heading_kp_per_s = 0.0f;          // rad/s per rad of heading error; 0 = no heading feedback
     float max_heading_corr_radps = 0.0f;    // limit of that correction
@@ -48,6 +48,12 @@ struct primitive_config {
     // becomes a sideways offset that is never removed).
     float line_kp_rad_per_m = 0.0f;
     float max_line_corr_rad = 0.0f;
+    // follow_path (step 5, path_follower::track): lookahead shrinks to this when slow (0 = lookahead_m always),
+    // v^2 x curvature limit (0 = none), final approach gain (v <= gain x distance left).
+    float path_lookahead_min_m = 0.0f;
+    float max_lat_accel_mps2 = 0.0f;
+    float path_goal_gain_per_s = 4.0f;
+    float path_sharp_corner_rad = 0.5236f;  // sharper corners: stop on the point, turn on the spot
 };
 
 struct primitive_output {
@@ -102,6 +108,8 @@ public:
     primitive_status status() const noexcept { return status_; }
     // Heading the controller is steering to right now (drive: start heading; turn: profile angle).
     float reference_yaw_rad() const noexcept { return ref_yaw_rad_; }
+    // follow_path: this tick's tracker output (cross-track, remaining, carrot, speed limit) for telemetry.
+    const path_track_output& path_track() const noexcept { return track_; }
     float line_offset_m() const noexcept { return line_offset_m_; }
     float twist_vx_mps() const noexcept { return cur_vx_mps_; }
     float twist_omega_radps() const noexcept { return cur_omega_radps_; }
@@ -120,6 +128,7 @@ private:
     };
 
     path_follower follower_{};
+    path_track_output track_{};
     primitive_kind kind_{primitive_kind::stop};
     primitive_status status_{primitive_status::completed};
 

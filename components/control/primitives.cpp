@@ -123,11 +123,23 @@ void primitives::start_follow_path(const float* path_x_m,
     const float mag = (std::fabs(speed_mps) > 1e-3f) ? std::fabs(speed_mps) : 0.22f;
     cmd_speed_mps_ = core::clamp_float(mag, 0.02f, cfg_.max_linear_mps);
     progress_ = 0.0f;
+    t_settled_s_ = 0.0f;
+    track_ = path_track_output{};
     start_time_us_ = now_us;
     timeout_us_ = (timeout_us > 0ULL) ? timeout_us : cfg_.default_timeout_us;
-    status_ = (path_x_ == nullptr || path_y_ == nullptr || path_len_ == 0u)
-                  ? primitive_status::aborted
-                  : primitive_status::running;
+    path_track_params tp{};
+    tp.lookahead_max_m = cfg_.lookahead_m;
+    tp.lookahead_min_m = (cfg_.path_lookahead_min_m > 0.0f) ? cfg_.path_lookahead_min_m : cfg_.lookahead_m;
+    tp.max_speed_mps = cmd_speed_mps_;
+    tp.accel_mps2 = cfg_.linear_accel_mps2;
+    tp.max_omega_radps = cfg_.max_angular_radps;
+    tp.max_lat_accel_mps2 = cfg_.max_lat_accel_mps2;
+    tp.goal_gain_per_s = cfg_.path_goal_gain_per_s;
+    tp.goal_tol_m = cfg_.dist_tolerance_m;
+    tp.sharp_corner_rad = cfg_.path_sharp_corner_rad;
+    tp.angular_accel_radps2 = cfg_.angular_accel_radps2;
+    status_ = follower_.set_path(path_x_m, path_y_m, path_len, tp) ? primitive_status::running
+                                                                   : primitive_status::aborted;
 }
 
 void primitives::update_path(const float* path_x_m,
@@ -136,9 +148,15 @@ void primitives::update_path(const float* path_x_m,
     path_x_ = path_x_m;
     path_y_ = path_y_m;
     path_len_ = path_len;
-    if (kind_ == primitive_kind::follow_path && status_ == primitive_status::aborted &&
-        path_x_ != nullptr && path_y_ != nullptr && path_len_ > 0u) {
+    if (kind_ != primitive_kind::follow_path) {
+        return;
+    }
+    // Replan: the tracker finds the robot on the new path; cur_vx_mps_ carries on, so no jerk.
+    const bool ok = follower_.replace_path(path_x_m, path_y_m, path_len);
+    if (status_ == primitive_status::aborted && ok) {
         status_ = primitive_status::running;
+    } else if (status_ == primitive_status::running && !ok) {
+        status_ = primitive_status::aborted;
     }
 }
 
@@ -229,40 +247,35 @@ primitive_output primitives::step(const core::pose& current_pose,
         return out;
     }
     if (kind_ == primitive_kind::follow_path) {
-        if (path_x_ == nullptr || path_y_ == nullptr || path_len_ == 0u) {
+        // Step 5 tracker: it limits the speed itself (corners, goal, accel), so no slew here.
+        track_ = follower_.track(current_pose, cur_vx_mps_, safe_dt);
+        if (!track_.valid) {
             status_ = primitive_status::aborted;
             cur_vx_mps_ = 0.0f;
             cur_omega_radps_ = 0.0f;
             out.status = status_;
             return out;
         }
-
-        const pursuit_output p_out = follower_.compute_pursuit_target(
-            current_pose, path_x_, path_y_, path_len_, cfg_.lookahead_m, cmd_speed_mps_);
-        if (!p_out.valid) {
-            status_ = primitive_status::aborted;
+        const float total = follower_.tracked_length_m();
+        progress_ = (total > 1e-6f) ? core::clamp_float(1.0f - track_.remaining_m / total, 0.0f, 1.0f) : 1.0f;
+        if (track_.done) {
+            // At the goal: wheels to 0, completed once settled (the wheel loops finish the last mm).
+            t_settled_s_ += safe_dt;
             cur_vx_mps_ = 0.0f;
             cur_omega_radps_ = 0.0f;
-            out.status = status_;
-            return out;
+            if (t_settled_s_ >= cfg_.settle_s) {
+                status_ = primitive_status::completed;
+                progress_ = 1.0f;
+            }
+        } else {
+            t_settled_s_ = 0.0f;
+            cur_vx_mps_ = track_.vx_mps;
+            cur_omega_radps_ = track_.omega_radps;
         }
-
-        const float gx = path_x_[path_len_ - 1u] - current_pose.x_m;
-        const float gy = path_y_[path_len_ - 1u] - current_pose.y_m;
-        const float dist_goal = std::sqrt(gx * gx + gy * gy);
-        if (p_out.goal_reached || dist_goal <= cfg_.dist_tolerance_m) {
-            status_ = primitive_status::completed;
-            progress_ = 1.0f;
-            cur_vx_mps_ = 0.0f;
-            cur_omega_radps_ = 0.0f;
-            out.status = status_;
-            out.progress = progress_;
-            return out;
-        }
-
-        desired_vx = p_out.vx_mps;
-        desired_omega = p_out.omega_radps;
-        progress_ = core::clamp_float(1.0f - (dist_goal / 1.0f), 0.0f, 0.99f);
+        out.target = twist_to_wheels(cur_vx_mps_, cur_omega_radps_, cfg_.track_width_m, cfg_.max_linear_mps);
+        out.status = status_;
+        out.progress = progress_;
+        return out;
     }
 
     cur_vx_mps_ = slew_toward(cur_vx_mps_, desired_vx, cfg_.linear_accel_mps2 * safe_dt);

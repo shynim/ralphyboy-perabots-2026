@@ -67,8 +67,16 @@ inline constexpr float line_kp_rad_per_m = 10.0f;
 inline constexpr float max_line_corr_rad = 0.05236f;
 inline constexpr float primitive_settle_s = 0.15f;        // still/in tolerance this long before 'completed'
 inline constexpr float primitive_finish_timeout_s = 1.0f; // after the profile; a turn then ends timed_out
-inline constexpr float pursuit_lookahead_min_m = 0.08f;
+// Path following (step 5, path_follower::track): lookahead grows from min (slow, bends) to max (cruise).
+// 5 cm at bends keeps the cut on a 30 deg bend to a few mm. Sharper corners are stops + turn on the spot
+// (rounding a 45 deg corner cut it by 13-20 mm in the sim, more than the ~1-1.5 cm left after the 9 cm inflation;
+// the rulebook scores collisions, not time).
+inline constexpr float pursuit_lookahead_min_m = 0.05f;
 inline constexpr float pursuit_lookahead_max_m = 0.12f;
+inline constexpr float path_max_lat_accel_mps2 = 0.5f;    // v^2 x curvature
+inline constexpr float path_goal_gain_per_s = 4.0f;       // last cm: v <= 4 x distance left
+inline constexpr float path_goal_tol_m = 0.003f;          // done this close to the goal / a sharp corner
+inline constexpr float path_sharp_corner_rad = 0.5236f;   // 30 deg over +-5 cm chords
 inline constexpr float wall_follow_target_m = 0.07f;
 inline constexpr float governor_braking_mps2 = 1.00f;
 inline constexpr float governor_stop_margin_m = 0.02f;
