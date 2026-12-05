@@ -17,10 +17,12 @@ public:
               pulse_counter* right_pcnt,
               core::mailbox<core::wheel_sample>* out_mailbox = nullptr) noexcept;
 
+    // One diameter for both wheels (tests, old benches).
     void set_geometry(float wheel_diameter_m,
                       float track_m,
                       float counts_per_rev_l,
                       float counts_per_rev_r) noexcept;
+    void set_wheel_diameters(float left_m, float right_m) noexcept;
     // +1 or -1 per wheel so counts rise when that wheel drives the robot forward.
     void set_count_signs(int8_t sign_l, int8_t sign_r) noexcept;
     // Speed = counts over the last n steps (1..k_speed_avg_window), fixed so the delay never depends on speed.
@@ -37,7 +39,8 @@ private:
     pulse_counter* right_pcnt_{nullptr};
     core::mailbox<core::wheel_sample>* out_mailbox_{nullptr};
 
-    float wheel_diameter_m_{0.045f};
+    float wheel_diameter_l_m_{0.045f};
+    float wheel_diameter_r_m_{0.045f};
     float track_m_{0.122f};
     float cpr_l_{360.0f};
     float cpr_r_{360.0f};

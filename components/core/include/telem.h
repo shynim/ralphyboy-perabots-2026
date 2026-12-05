@@ -26,6 +26,7 @@ enum class telem_record_type : uint8_t {
     cpu_stats = 7,
     motor_id_sample = 8,
     wheel_loop_sample = 9,
+    calib_sample = 10,
 };
 
 // record_type 1: one CTRL tick. Pose fields stay 0 until the estimator runs in CTRL.
@@ -161,6 +162,25 @@ struct telem_wheel_loop_sample {
 };
 static_assert(sizeof(telem_wheel_loop_sample) == config::tuning::log_payload_bytes,
               "wheel loop sample must fill the payload");
+
+// record_type 10: one CTRL tick of the odometry calibration bench (step 4c-1): wheel distances vs IMU yaw.
+struct telem_calib_sample {
+    uint16_t move;            // 1..N while a move runs, settles or waits; 0 before the first
+    uint8_t phase;            // 0 waiting, 1 move, 2 settle, 3 rest, 4 wait for touch, 5 done, 6 halted
+    uint8_t kind;             // 0 spin, 1 straight
+    uint32_t t_move_us;       // since this move started
+    float target_mps;         // profile speed magnitude (left wheel gets sign_l x this, right sign_r x this)
+    float target_pos_m;       // profile distance magnitude since the move started
+    float pos_left_m;         // wheel distance since the move started (counts x nominal m/count), signed
+    float pos_right_m;
+    float speed_left_mps;
+    float speed_right_mps;
+    float volts_left;         // wheel_pi output
+    float volts_right;
+    float imu_yaw_rad;        // BNO085 yaw, unwrapped (continuous over many turns), sign as the driver reports it
+    uint32_t imu_seq;         // imu_sample.seq: rises at ~100 Hz while the IMU is alive
+};
+static_assert(sizeof(telem_calib_sample) == config::tuning::log_payload_bytes, "calib sample must fill the payload");
 
 // record_type 3: short event text, NUL-terminated within the payload.
 inline constexpr size_t k_telem_text_max = config::tuning::log_payload_bytes;

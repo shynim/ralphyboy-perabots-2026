@@ -26,9 +26,18 @@ struct arm_footprint {
 inline constexpr float body_length_m = 0.140f;
 inline constexpr float body_width_m = 0.095f;
 inline constexpr float outer_wheel_width_m = 0.140f;
-inline constexpr float wheel_diameter_m = 0.045f;
+// Effective rolling diameters and track from the odometry calibration bench (step 4c-1, 5 Dec 2026, log
+// telem_logs/20261205_093821, tools/calib_fit.py): 4-turn spins vs the IMU, 1 m straight vs a tape (966.8 mm where
+// the old 45 mm said 1000.2). The tyres roll smaller than the 45 mm nominal; left and right differ by 1.5 %, which
+// curved a "straight" metre by 8 deg.
+inline constexpr float wheel_diameter_left_m = 0.04317f;
+inline constexpr float wheel_diameter_right_m = 0.04382f;
+inline constexpr float wheel_diameter_m = 0.04350f;   // mean, for code that needs one value
 inline constexpr float wheel_radius_m = wheel_diameter_m * 0.5f;
-inline constexpr float wheel_track_m = 0.122f;
+inline constexpr float wheel_track_m = 0.1212f;       // effective (contact points), nominal 0.122
+// BNO085 mounting: its raw yaw grows clockwise seen from above; the code's convention is CCW positive
+// (pose_estimator: omega = (v_right - v_left) / track). Pass to imu_driver::set_calibration.
+inline constexpr float imu_yaw_sign = -1.0f;
 inline constexpr float front_swept_radius_m = 0.100f;
 inline constexpr float max_safe_turn_in_place_radius_m = 0.105f;
 inline constexpr float max_chassis_dimension_m = 0.200f;

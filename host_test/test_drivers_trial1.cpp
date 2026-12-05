@@ -289,9 +289,12 @@ void test_encoders_imu_lidar_sonar() {
     pcnt_l.count_ = turn * perabot::config::geometry::encoder_sign_left;
     pcnt_r.count_ = turn * perabot::config::geometry::encoder_sign_right;
     const auto ws_cfg = enc_cfg.step(2000000ULL);
-    const float circ_cfg = 3.14159265358979323846f * perabot::config::geometry::wheel_diameter_m;
-    assert(std::fabs(ws_cfg.left_speed_mps - circ_cfg) < 1e-3f);
-    assert(std::fabs(ws_cfg.right_speed_mps - circ_cfg) < 1e-3f);
+    // Each wheel at its own calibrated diameter (geometry.h, step 4c-1).
+    const float circ_l = 3.14159265358979323846f * perabot::config::geometry::wheel_diameter_left_m;
+    const float circ_r = 3.14159265358979323846f * perabot::config::geometry::wheel_diameter_right_m;
+    assert(std::fabs(ws_cfg.left_speed_mps - circ_l) < 1e-3f);
+    assert(std::fabs(ws_cfg.right_speed_mps - circ_r) < 1e-3f);
+    assert(std::fabs(circ_l - circ_r) > 1e-3f);  // they really differ
 
     uint8_t rvc[19]{};
     rvc[0] = 0xAAu;
