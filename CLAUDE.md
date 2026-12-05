@@ -35,8 +35,9 @@ The design source is the "PeraBots Robot Software Architecture" doc plus arch.md
 ```
 CMakeLists.txt        EXTRA_COMPONENT_DIRS: config core perabot_hal drivers perception control estimation
                       (planning mission system are commented out)
-main/main.cpp         the CURRENT bench under test (now: L2 step 5b path bench, PASSED 5 Dec, saved as apps/l2_path;
-                      next is L2 step 6b, the on-robot map bench; 6a sim done, uncommitted). Workflow: develop a bench in
+main/main.cpp         the CURRENT bench under test (now: L2 step 6b-1 LiDAR calib bench, written 5 Dec, not run yet:
+                      record raw scan A, drive 0.30 m, record B -> tools/lidar_calib.py (front + LEFT wall, tape;
+                      --selftest passes). 5b path bench PASSED 5 Dec, saved as apps/l2_path). Workflow: develop a bench in
                       main/, once it passes copy it to apps/<name>/main/main.cpp.
 apps/<name>/          standalone IDF projects using ../../components + root sdkconfig.defaults:
                       l0_boot_expander, l1_imu_bench, l1_lidar_bench, l1_motors_encoders (PASSED 3 Dec;
