@@ -7,9 +7,9 @@ map border are skipped: walls there are not taped), a cube is "seen" with >= 3 o
 distance of occupied cells from the cube surfaces says how sharp the cubes are.
 
 Usage:
-    python tools/telem_rx.py --no-plot      (while the bench runs)
-    python tools/map_view.py [telem_logs/<run>] [--cubes "x,y; x,y; ..."] [--points 400] [--save map.png]
-Cube centres in metres, map frame (the bench prints which frame it uses).
+    log the bench with the dashboard (Bench tab) or tools/telem_rx.py --no-plot; the newest log of either is used
+    python tools/map_view.py [log folder] [--cubes "x,y; x,y; ..."] [--points 400] [--save map.png]
+Cube centres in metres, map frame (the bench prints which frame it uses). Several runs in one log: the last map.
 """
 
 import argparse
@@ -22,27 +22,41 @@ import sys
 UNKNOWN, FREE, OCC = 0, 1, 2
 
 
-def newest_log(root):
-    cands = sorted(glob.glob(os.path.join(root, "*", "map.csv")))
+# telem_rx.py logs here, the dashboard (sibling repo Robot-Dashboard) logs its sessions there
+LOG_ROOTS = ["telem_logs", os.path.join("..", "Robot-Dashboard", "telem_logs")]
+
+
+def newest_log(roots):
+    cands = [p for root in roots for p in glob.glob(os.path.join(root, "*", "map.csv"))]
     if not cands:
-        sys.exit(f"no map.csv under {root}/ (run telem_rx.py while the bench runs)")
-    return os.path.dirname(cands[-1])
+        sys.exit(f"no map.csv under {' or '.join(roots)} (log the bench with the dashboard or telem_rx.py)")
+    return os.path.dirname(max(cands, key=os.path.getmtime))
 
 
 def read_csv(path):
+    """Rows as dicts; telem_rx.py logs and dashboard session logs (t_us record time instead of t_s)."""
     if not os.path.exists(path):
         return []
     with open(path, newline="") as f:
-        return list(csv.DictReader(f))
+        rows = list(csv.DictReader(f))
+    for r in rows:
+        if "t_s" not in r and "t_us" in r and "sector_t_us" not in r and "row" in r:
+            r["t_s"] = str(float(r["t_us"]) * 1e-6)
+    return rows
 
 
 def load_map(folder):
     rows = read_csv(os.path.join(folder, "map.csv"))
     by_seq = {}
-    for r in rows:
-        by_seq.setdefault(int(float(r["seq"])), {})[int(float(r["row"]))] = r
-    for seq in sorted(by_seq, reverse=True):  # newest complete snapshot
-        rr = by_seq[seq]
+    run, last_seq = 0, None
+    for r in rows:  # file order; a new bench run starts a new map whose snapshot numbers start again
+        seq = int(float(r["seq"]))
+        if last_seq is not None and seq < last_seq:
+            run += 1
+        last_seq = seq
+        by_seq.setdefault((run, seq), {})[int(float(r["row"]))] = r
+    for key in sorted(by_seq, reverse=True):  # newest complete snapshot of the last run
+        rr, seq = by_seq[key], key[1]
         any_r = next(iter(rr.values()))
         n_rows, n_cols = int(float(any_r["rows"])), int(float(any_r["cols"]))
         if len(rr) < n_rows:
@@ -114,12 +128,11 @@ def score(grid, meta, cubes, size=0.10):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("log", nargs="?", help="telem_logs/<run> folder (default: newest with a map.csv)")
-    ap.add_argument("--logs", default="telem_logs")
     ap.add_argument("--cubes", help='taped cube centres, metres: "x,y; x,y"')
     ap.add_argument("--points", type=int, default=400, help="how many of the last LiDAR points to draw (0 = all)")
     ap.add_argument("--save", help="write the figure to this file instead of showing it")
     args = ap.parse_args()
-    folder = args.log or newest_log(args.logs)
+    folder = args.log or newest_log(LOG_ROOTS)
     grid, meta = load_map(folder)
     cubes = parse_cubes(args.cubes)
     n_occ = sum(1 for row in grid for v in row if v == OCC)

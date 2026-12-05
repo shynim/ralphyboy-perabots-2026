@@ -18,7 +18,7 @@ Tape measurements, in mm, taken BEFORE touching B7 (robot in stance A), tape hor
   --front-left   front wall -> front of the LEFT tyre (the tread at axle height, nearest the wall)
   --front-right  front wall -> front of the RIGHT tyre
   --side         left wall  -> outer face of the LEFT tyre
-  --tyre-width   width of the tyre tread (default 18, a guess: measure it once)
+  --tyre-width   width of the tyre tread (default 16.5, measured 5 Dec)
 Optional: --lidar-xy "x,y" (mm, from CAD or a ruler): then it also reports the LiDAR range bias per wall.
 
 Usage:
@@ -40,10 +40,10 @@ import sys
 # Mirrors of the firmware (keep in step):
 TRACK_MM = 123.0          # geometry::wheel_track_m (tape, wheel centres, wheels moved 5 Dec)
 TYRE_R_MM = 22.5          # nominal 45 mm tyre: the tape goes to its front at axle height
-TYRE_W_MM = 18.0          # tyre tread width (a guess, not measured yet)
+TYRE_W_MM = 16.5          # tyre tread width (measured 5 Dec)
 DRIVE_M = 0.30            # main.cpp k_drive_m
 PH_A, PH_B = 2, 5         # main.cpp bench_phase record_a / record_b
-GEOM_NOW = (10.0, 0.0, 0.0, 1.0)  # geometry.h lidar_pose x mm, y mm, yaw deg, lidar_direction_sign
+GEOM_NOW = (9.0, 11.0, -169.56, -1.0)  # geometry.h lidar_pose x mm, y mm, yaw deg, lidar_direction_sign
 
 MIN_R_M = 0.15
 FIT_TOL_M = 0.015         # a point within this of a line belongs to it

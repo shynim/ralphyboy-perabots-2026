@@ -67,8 +67,12 @@ inline constexpr arm_footprint arm_footprints[arm_state_count] = {
 // ---------------------------------------------------------------------------
 // Sensor mounting geometry (robot frame: origin at axle midpoint, +x fwd, +y left)
 // ---------------------------------------------------------------------------
-inline constexpr sensor_pose_2d lidar_pose = {0.010f, 0.0f, 0.0f};
-inline constexpr float lidar_direction_sign = 1.0f;
+// LiDAR: step 6b-1 wall calibration (5 Dec, tools/lidar_calib.py, dashboard log 20261205_194436). The LDS counts
+// clockwise and its 0 deg points almost backwards (yaw -169.56 deg, halves agree to 0.01 deg, tape to 0.34 deg).
+// x from stances A/B 5.4 / 11.9 mm (the LiDAR read the 300 mm drive 2.3 % long; encoders trusted), y with 16.5 mm
+// tyres. Pass yaw + sign to lidar_driver::set_angle_calib (the driver applies the angle; nothing else may).
+inline constexpr sensor_pose_2d lidar_pose = {0.009f, 0.011f, -2.9595f};
+inline constexpr float lidar_direction_sign = -1.0f;
 inline constexpr float lidar_scan_plane_height_m = 0.078f;
 
 inline constexpr size_t sonar_count = 5;

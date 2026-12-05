@@ -118,7 +118,9 @@ inline constexpr int16_t map_evidence_min = -10;
 inline constexpr float map_max_range_m = 1.5f;           // further returns only clear (angle error x range)
 inline constexpr float map_ray_keep_m = 0.04f;           // rays do not clear cells this close to their return
 inline constexpr float map_max_turn_rate_radps = 1.0f;   // no mapping while turning faster (timing error)
-inline constexpr int32_t lidar_point_time_offset_us = 0; // LiDAR vs pose timing, calibrate in 6b (spin test)
+// LiDAR point time vs pose time, step 6b-2 spin test (5 Dec, tools/lidar_timing.py): CCW +18.9, CW +17.5 ms. Positive:
+// the pose heading (BNO085) lags the real one by more than the LiDAR stamps lag; map_builder samples the pose later.
+inline constexpr int32_t lidar_point_time_offset_us = 18200;
 inline constexpr float stall_min_speed_ratio = 0.25f;
 inline constexpr float line_lost_max_travel_m = 0.05f;
 inline constexpr float progress_min_dist_m = 0.10f;
