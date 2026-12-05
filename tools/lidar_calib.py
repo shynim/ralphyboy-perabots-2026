@@ -76,7 +76,7 @@ def load_run(folder, run):
     """-> run, {1: [(x, y) m], 2: [...]}, odometry dict, texts"""
     pts = {}
     for r in read_csv(os.path.join(folder, "points.csv")):
-        tag = int(float(r["reserved"]))
+        tag = int(float(r.get("tag", r.get("reserved", 0)) or 0))  # "reserved" in logs before 6 Dec
         if tag == 0:
             continue
         rr, stance = tag >> 4, tag & 0x0F
@@ -85,7 +85,7 @@ def load_run(folder, run):
         for i in range(n):
             lst.append((float(r[f"x{i}"]) / 1000.0, float(r[f"y{i}"]) / 1000.0))
     if not pts:
-        sys.exit(f"{folder}/points.csv has no calibration points (reserved != 0): wrong bench?")
+        sys.exit(f"{folder}/points.csv has no calibration points (tag != 0): wrong bench?")
     if run is None:
         run = max(pts)
     if run not in pts or 1 not in pts[run] or 2 not in pts[run]:

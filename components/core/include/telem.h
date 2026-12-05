@@ -259,12 +259,12 @@ inline void telem_fill_map_row(const map_snapshot& m, uint16_t row, telem_map_ro
 }
 
 // record_type 14: LiDAR points used for the map (after deskew), map frame, mm. Up to 10 per record.
-// reserved != 0: calibration bench (step 6b-1) points in the RAW LiDAR frame instead (offset 0, sign +1),
-// reserved = run << 4 | stance (1 = A, 2 = B); see tools/lidar_calib.py.
+// tag != 0: calibration bench (step 6b-1) points in the RAW LiDAR frame instead (offset 0, sign +1),
+// tag = run << 4 | stance (1 = A, 2 = B); see tools/lidar_calib.py.
 struct telem_lidar_points {
     uint16_t count;
     uint8_t sector_seq;       // low byte of map_builder's sector count
-    uint8_t reserved;
+    uint8_t tag;              // 0 = map frame (see above)
     uint32_t t_us;            // low 32 bits of the sector's end time
     int16_t xy_mm[20];        // x0, y0, x1, y1, ...
 };

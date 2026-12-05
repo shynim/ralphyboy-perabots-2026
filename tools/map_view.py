@@ -61,7 +61,7 @@ def load_map(folder):
 def load_points(folder, last_n):
     pts = []
     for r in read_csv(os.path.join(folder, "points.csv")):
-        if int(float(r.get("reserved", 0) or 0)) != 0:
+        if int(float(r.get("tag", r.get("reserved", 0)) or 0)) != 0:
             continue  # lidar_calib bench: raw LiDAR frame, not the map frame
         n = int(float(r["count"]))
         for i in range(n):

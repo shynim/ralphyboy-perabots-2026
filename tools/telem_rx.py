@@ -70,7 +70,7 @@ TYPES[13] = ("map", struct.Struct("<H2BIhhBB17H"),
              ["row", "cols", "rows", "seq", "origin_x_mm", "origin_y_mm", "cell_mm", "reserved"]
              + [f"w{i}" for i in range(17)])
 TYPES[14] = ("points", struct.Struct("<H2BI20h"),
-             ["count", "sector_seq", "reserved", "t_us"] + [f"{a}{i}" for i in range(10) for a in ("x", "y")])
+             ["count", "sector_seq", "tag", "t_us"] + [f"{a}{i}" for i in range(10) for a in ("x", "y")])
 # loop_stats items / max_age_us / extra meaning per task (see main.cpp fields_for)
 STAT_FIELDS = {"CTRL": ("cycles", "imu age", "obstacle age"), "IO": ("sonars", "sonar age", "sonar step"),
                "IMU": ("samples", "sample age", "max gap"), "LIDAR": ("sectors", None, "rpm x10"),

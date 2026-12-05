@@ -14,7 +14,7 @@
 // CTRL (core 1, 5 ms): encoders, IMU -> pose_estimator -> primitives (drive) -> wheel_pi -> motors; a motion record
 //   per tick (phase = bench_phase, step = run number) so the tool knows the pose in A and B.
 // LIDAR (core 0, 5 ms): lidar_driver; while CTRL sets a record tag, each new sector -> type 14 records with
-//   reserved = run << 4 | 1 (A) or 2 (B): x, y mm in the raw LiDAR frame (not the map frame).
+//   tag = run << 4 | 1 (A) or 2 (B): x, y mm in the raw LiDAR frame (not the map frame).
 // SENSOR_IO (core 0): sole I2C owner: dir handshake, STBY, touch button 2 on B7.
 // IMU (core 0, 5 ms): BNO085 UART-RVC -> mailbox. TELEM (core 0): WiFi to tools/telem_rx.py + UART text.
 
@@ -521,7 +521,7 @@ void lidar_task(void*) {
                 rpm_n += 1u;
                 core::telem_lidar_points rec{};
                 rec.sector_seq = sector_seq;
-                rec.reserved = tg;
+                rec.tag = tg;
                 rec.t_us = static_cast<uint32_t>(sec->end_time_us);
                 for (uint16_t i = 0u; i < sec->point_count; ++i) {
                     const uint8_t f = sec->flags[i];
