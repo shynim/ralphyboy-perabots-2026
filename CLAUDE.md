@@ -33,10 +33,10 @@ The design source is the "PeraBots Robot Software Architecture" doc plus arch.md
 
 ## Repo map (status as of 5 Dec 2026)
 ```
-CMakeLists.txt        EXTRA_COMPONENT_DIRS: config core perabot_hal drivers perception control
-                      (estimation planning mission system are commented out)
-main/main.cpp         the CURRENT bench under test (now: L2 step 4c-1 odometry calibration, PASSED 5 Dec, saved as
-                      apps/l2_odom_calib; next is 4c-2 heading hold + turns). Workflow: develop a bench in
+CMakeLists.txt        EXTRA_COMPONENT_DIRS: config core perabot_hal drivers perception control estimation
+                      (planning mission system are commented out)
+main/main.cpp         the CURRENT bench under test (now: L2 step 4c-2b motion bench, PASSED 5 Dec, saved as
+                      apps/l2_motion; next is L2 step 5). Workflow: develop a bench in
                       main/, once it passes copy it to apps/<name>/main/main.cpp.
 apps/<name>/          standalone IDF projects using ../../components + root sdkconfig.defaults:
                       l0_boot_expander, l1_imu_bench, l1_lidar_bench, l1_motors_encoders (PASSED 3 Dec;
@@ -47,7 +47,9 @@ apps/<name>/          standalone IDF projects using ../../components + root sdkc
                       Km 0.120 m/s/V, bias 0.78 V, Tm 118 ms -> tuning.h wheel_ff_* / wheel_pi_*);
                       l2_wheel_loop (step 4b, PASSED 5 Dec: kp 14.5 ki 2268, end error <= 0.3 mm, record type 9);
                       l2_odom_calib (step 4c-1, PASSED 5 Dec: per-wheel diameters, track, IMU sign; record type 10
-                      -> tools/calib_fit.py);
+                      -> tools/calib_fit.py); l2_motion (step 4c-2b, PASSED 5 Dec: profiled drive + line hold,
+                      turns <= 0.5 deg, 10-turn spin square by eye = BNO085 scale exact, square closes 5 mm; record
+                      type 11 -> tools/motion_check.py);
                       ultrasonic bench was never committed)
 tools/lidar_radar.py  live LiDAR radar plot for l1_lidar_bench radar mode
 tools/telem_rx.py     WiFi telemetry viewer/logger (beacon discovery, live plot, CSVs in telem_logs/)
@@ -60,8 +62,8 @@ components/
   drivers/            expander imu sonar lidar motors encoders (all in CMake)
                       driver_io.h = aliases of HAL interfaces into perabot::drivers
   perception/         occupancy (in CMake); scan_assembler deskew (.cpp exist, NOT in CMake SRCS)
-  estimation/         pose_history (in CMake); pose_estimator (.cpp exists, NOT in CMake SRCS)
-  control/            wheel_pi path_follower governor primitives (all in CMake)
+  estimation/         pose_history pose_estimator (both in CMake)
+  control/            wheel_pi path_follower governor primitives trapezoid_profile (all in CMake)
   planning/           astar (REQUIRES perception)
 host_test/            test_*.cpp (+ committed .exe): astar deskew drivers_trial1 est_percept_plan governor
                       telem capture sonar hal_3b hal_3c hal_clock_nvs occupancy path_follower pose_estimator
@@ -103,7 +105,14 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
   `motor_driver` reverses a wheel only for > `tuning::motor_reverse_volts` (0.8 V) opposite, or a target the other
   way; smaller opposite commands give 0 V (fewer I2C dir handshakes than the arch doc's plain sign rule).
 - Odometry (5 Dec, step 4c-1): `geometry.h` has per-wheel effective diameters (L 43.17, R 43.82 mm; nominal 45),
-  track 121.2 mm and `imu_yaw_sign = -1` (BNO085 raw yaw is CW-positive). Mean diameter is +-1 % until a
-  heading-held straight is taped (4c-2). Open: the robot turns ~3 deg CCW per metre in BOTH directions (not
-  wheel size; floor slope / caster / IMU-in-motion?), heading hold should remove it. Old apps still pass yaw sign +1.
+  track 121.2 mm and `imu_yaw_sign = -1` (BNO085 raw yaw is CW-positive). 4c-2 tape: 1 m drives within ~1 mm, so the mean diameter
+  is fine. The ~3 deg/m CCW drift (both directions) is removed by heading + line hold; the IMU is not the cause
+  (10-turn spin ends square). Old apps still pass yaw sign +1.
+- Primitives (5 Dec, step 4c-2): drive_distance and turn follow a `trapezoid_profile` (time based, no slew);
+  drive holds the start heading (omega = `tuning::heading_kp_per_s` x error, clamped), turn = profile rate + kp x
+  error, done after `primitive_settle_s` in tolerance or `primitive_finish_timeout_s` (turn out of tol -> timed_out).
+  Added `start_turn_by(pose, delta, rate, now, timeout)` (turns > 180 deg); `start_turn_to` wraps into it.
+  `pose_estimator::set_wheel_scale(m/count L, R)`: distance from counts (heading still from the IMU).
+  4c-2b: drive also holds the start LINE (ref heading leans by `line_kp_rad_per_m` x sideways offset, max 3 deg);
+  turn tolerance 0.5 deg (1 deg let turns park ~0.7 deg over).
 - Bench tasks use `vTaskDelay`-style loops, not the GPTimer + notify the arch specifies (fine for benches; `system/` must use GPTimer).

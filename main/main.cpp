@@ -1,17 +1,17 @@
-// L2 step 4c-1: odometry calibration bench. Wheel loops only (step 4b gains), no heading control; the BNO085 IMU
-// watches. Measures the effective track width (spins) and the left/right wheel scale (straight + tape measure).
-// ROBOT ON THE FLOOR: ~1.2 m straight clear, start line taped on the floor. Touch task button 2 (B7) to start.
+// L2 step 4c-2b: motion bench. The Trial 1 control chain: encoders + IMU -> pose_estimator -> primitives (profiled
+// drive with heading + line hold, profiled turn with IMU feedback) -> wheel targets -> wheel_pi x2 -> motors.
+// ROBOT ON THE FLOOR: ~1.3 m straight clear, a start line and a straight floor line (tape). Touch B7 to start.
 // ABORT (GPIO0) stops everything.
 //
-// Sequence (touch B7):
-//   m1 spin CCW 4 turns (by wheel distance: 4 x pi x track per wheel) -> 1.5 s rest
-//   m2 spin CW 4 turns -> stop; touch B7 when the robot is back on the start line, facing forward
-//   m3 straight 1.0 m forward -> stop; MEASURE the distance travelled with the tape, then touch B7
-//   m4 straight 1.0 m back -> stop; measure how far from the start mark it ended (optional)
-// Fit: python tools/calib_fit.py --measured-m <your tape reading of m3, in metres>
+// Sequence (it stops after most steps so you can measure; touch B7 to go on):
+//   A  1 m forward + 1 m back, three times WITHOUT re-placing; then measure how far it crept from the start mark
+//   B  turn +90, -90, +180, -180 (check against the floor line after each)
+//   S  10-turn spin (+3600 deg by the IMU): an IMU scale error x10, check against the floor line
+//   C  0.5 m square with left turns, back to the start mark (measure the offset and angle)
+// Check: python tools/motion_check.py
 //
-// CTRL (core 1, 5 ms): encoders -> profile -> wheel_pi x2 -> motor_driver -> PWM; one calib record per tick
-//   (wheel distances + IMU yaw) and a summary line per move.
+// CTRL (core 1, 5 ms): encoders, IMU mailbox -> pose_estimator -> primitives -> wheel_pi -> motor_driver; one motion
+//   record per tick and a summary line per step (in the step's own frame).
 // SENSOR_IO (core 0): sole I2C owner: dir_request -> port B -> dir_applied, STBY, touch button 2 on B7.
 // IMU (core 0, 5 ms): BNO085 UART-RVC -> mailbox. TELEM (core 0): WiFi to tools/telem_rx.py + UART text.
 
@@ -40,6 +40,8 @@
 #include "motors.h"
 #include "pcnt.h"
 #include "pins.h"
+#include "pose_estimator.h"
+#include "primitives.h"
 #include "pwm.h"
 #include "telem.h"
 #include "timing.h"
@@ -60,7 +62,7 @@ namespace core = perabot::core;
 namespace hal = perabot::hal;
 namespace drivers = perabot::drivers;
 
-constexpr const char* k_tag = "l2_odom_calib";
+constexpr const char* k_tag = "l2_motion";
 constexpr uint32_t k_ctrl_period_ms = 5u;
 constexpr uint32_t k_io_wait_ms = 5u;              // SENSOR_IO also wakes on its own every 5 ms
 constexpr uint64_t k_ctrl_late_us = 6000ull;
@@ -80,67 +82,48 @@ constexpr const char* k_password = "";
 #endif
 
 // ---------------------------------------------------------------- test sequence
-// Both wheels follow one trapezoid profile (wheel distance), each with its own sign: a spin is left back, right
-// forward (CCW seen from above) or the reverse; a straight is both the same way. No heading control: the IMU only
-// watches, so the results show the raw odometry errors.
-enum class move_kind : uint8_t { spin = 0, straight = 1 };
+enum class step_kind : uint8_t { drive = 0, turn = 1 };
 
-struct calib_move {
+struct bench_step {
     const char* name;
-    move_kind kind;
-    float sign_l;
-    float sign_r;
-    float speed_mps;      // wheel speed
-    float accel_mps2;
-    float dist_m;         // wheel distance
-    bool wait_touch;      // stop after it until touch B7 (time to measure with the tape)
+    step_kind kind;
+    float amount;        // drive: metres (signed); turn: degrees (signed, turned that way)
+    const char* prompt;  // after the step: stop and wait for touch B7 with this text; nullptr = go on
 };
 
-constexpr int k_spin_turns = 4;
-constexpr float k_spin_wheel_m = static_cast<float>(k_spin_turns) * core::k_pi * geometry::wheel_track_m;
-constexpr float k_straight_m = 1.0f;
+constexpr float k_drive_mps = 0.30f;
 
-constexpr calib_move k_moves[] = {
-    {"spinCCW", move_kind::spin, -1.0f, 1.0f, 0.15f, 0.5f, k_spin_wheel_m, false},
-    {"spinCW", move_kind::spin, 1.0f, -1.0f, 0.15f, 0.5f, k_spin_wheel_m, true},
-    {"fwd", move_kind::straight, 1.0f, 1.0f, 0.30f, 0.5f, k_straight_m, true},
-    {"back", move_kind::straight, -1.0f, -1.0f, 0.30f, 0.5f, k_straight_m, true},
+constexpr bench_step k_steps[] = {
+    // A: 1 m forward and back x3, no re-placing: only the creep from the start mark after 6 m is measured.
+    {"A1 fwd", step_kind::drive, 1.0f, nullptr},
+    {"A1 back", step_kind::drive, -1.0f, nullptr},
+    {"A2 fwd", step_kind::drive, 1.0f, nullptr},
+    {"A2 back", step_kind::drive, -1.0f, nullptr},
+    {"A3 fwd", step_kind::drive, 1.0f, nullptr},
+    {"A3 back", step_kind::drive, -1.0f, "MEASURE creep from mark, line up, touch"},
+    // B: turns in place, each checked against the floor line.
+    {"B +90", step_kind::turn, 90.0f, "CHECK angle vs line (90), touch"},
+    {"B -90", step_kind::turn, -90.0f, "CHECK angle vs line (0), touch"},
+    {"B +180", step_kind::turn, 180.0f, "CHECK angle vs line (180), touch"},
+    {"B -180", step_kind::turn, -180.0f, "CHECK angle vs line (0), touch"},
+    // S: 10 full turns. A 0.5 % IMU scale error would end 18 deg off; 0.1 % about 4 deg.
+    {"S spin", step_kind::turn, 3600.0f, "CHECK angle vs line, start mark, touch"},
+    // C: 0.5 m square, left turns, back to the start.
+    {"C1", step_kind::drive, 0.5f, nullptr},
+    {"C1 L", step_kind::turn, 90.0f, nullptr},
+    {"C2", step_kind::drive, 0.5f, nullptr},
+    {"C2 L", step_kind::turn, 90.0f, nullptr},
+    {"C3", step_kind::drive, 0.5f, nullptr},
+    {"C3 L", step_kind::turn, 90.0f, nullptr},
+    {"C4", step_kind::drive, 0.5f, nullptr},
+    {"C4 L", step_kind::turn, 90.0f, "MEASURE offset + angle from the mark"},
 };
-constexpr uint32_t k_move_count = sizeof(k_moves) / sizeof(k_moves[0]);
-constexpr uint64_t k_settle_us = 500000ull;      // target 0 after the profile, robot comes to rest
-constexpr uint64_t k_rest_us = 1500000ull;       // still before the next move (IMU yaw at rest is the reference)
-constexpr uint64_t k_first_rest_us = 2000000ull;
+constexpr uint32_t k_step_count = sizeof(k_steps) / sizeof(k_steps[0]);
+constexpr uint64_t k_rest_us = 300000ull;        // between steps that do not wait
+constexpr uint64_t k_first_rest_us = 2000000ull; // after a touch: hands off before it moves
 constexpr float k_no_slew_duty_per_s = 1000.0f;  // wheel_pi owns the voltage; no extra filter in the driver
 
-enum class bench_phase : uint8_t { waiting = 0, move = 1, settle = 2, rest = 3, wait_touch = 4, done = 5, halted = 6 };
-
-struct profile_point {
-    float speed_mps;   // >= 0
-    float pos_m;       // >= 0
-    bool finished;
-};
-
-// Trapezoid (or triangle if dist is too short to reach speed) at time t since the move started.
-profile_point profile_at(float speed_mps, float accel_mps2, float dist_m, float t_s) {
-    float v_peak = speed_mps;
-    float t_acc = v_peak / accel_mps2;
-    float d_acc = 0.5f * accel_mps2 * t_acc * t_acc;
-    if (2.0f * d_acc > dist_m) {
-        v_peak = std::sqrt(accel_mps2 * dist_m);
-        t_acc = v_peak / accel_mps2;
-        d_acc = 0.5f * dist_m;
-    }
-    const float t_cruise = (dist_m - 2.0f * d_acc) / v_peak;
-    const float t_end = 2.0f * t_acc + t_cruise;
-    if (t_s <= 0.0f) return {0.0f, 0.0f, false};
-    if (t_s < t_acc) return {accel_mps2 * t_s, 0.5f * accel_mps2 * t_s * t_s, false};
-    if (t_s < t_acc + t_cruise) return {v_peak, d_acc + v_peak * (t_s - t_acc), false};
-    if (t_s < t_end) {
-        const float tr = t_end - t_s;
-        return {accel_mps2 * tr, dist_m - 0.5f * accel_mps2 * tr * tr, false};
-    }
-    return {0.0f, dist_m, true};
-}
+enum class bench_phase : uint8_t { waiting = 0, run = 1, rest = 2, wait_touch = 3, done = 4, halted = 5 };
 
 perabot::control::wheel_pi_gains wheel_gains() {
     perabot::control::wheel_pi_gains g{};
@@ -153,6 +136,26 @@ perabot::control::wheel_pi_gains wheel_gains() {
     g.max_integrator_volts = tuning::wheel_pi_max_integrator_volts;
     g.reverse_freeze_s = tuning::wheel_pi_reverse_freeze_s;
     return g;
+}
+
+perabot::control::primitive_config primitive_cfg() {
+    perabot::control::primitive_config c{};
+    c.track_width_m = geometry::wheel_track_m;
+    c.max_linear_mps = tuning::max_wheel_speed_mps;
+    c.max_angular_radps = tuning::max_turn_rate_radps;
+    c.linear_accel_mps2 = tuning::max_accel_mps2;
+    c.angular_accel_radps2 = tuning::turn_accel_radps2;
+    c.dist_tolerance_m = 0.025f;
+    c.yaw_tolerance_rad = tuning::turn_heading_tol_rad;
+    c.lookahead_m = tuning::pursuit_lookahead_min_m;
+    c.default_timeout_us = 15000000ull;
+    c.heading_kp_per_s = tuning::heading_kp_per_s;
+    c.max_heading_corr_radps = tuning::max_heading_corr_radps;
+    c.settle_s = tuning::primitive_settle_s;
+    c.finish_timeout_s = tuning::primitive_finish_timeout_s;
+    c.line_kp_rad_per_m = tuning::line_kp_rad_per_m;
+    c.max_line_corr_rad = tuning::max_line_corr_rad;
+    return c;
 }
 
 // ---------------------------------------------------------------- shared state
@@ -175,6 +178,8 @@ drivers::encoders_driver s_encoders;
 drivers::imu_driver s_imu;
 perabot::control::wheel_pi s_pi_left;
 perabot::control::wheel_pi s_pi_right;
+perabot::control::primitives s_prim;
+perabot::estimation::pose_estimator s_est;
 
 core::mailbox<core::dir_request> s_dir_req;
 core::mailbox<core::dir_applied> s_dir_applied;
@@ -259,16 +264,19 @@ void ctrl_task(void*) {
     uint32_t tick = 0u;
 
     bench_phase ph = bench_phase::waiting;
-    uint32_t move_idx = 0u;       // index of the current or next move
+    uint32_t step_idx = 0u;       // index of the current or next step
     uint64_t phase_start_us = 0ull;
     uint64_t rest_us = k_rest_us;
-    uint64_t move_start_us = 0ull;
-    int32_t start_count_l = 0;
-    int32_t start_count_r = 0;
-    float start_yaw_rad = 0.0f;
+    uint64_t step_start_us = 0ull;
+    core::pose start_pose{};
+    float turned_rad = 0.0f;  // summed tick by tick: a 3600 deg spin does not wrap away
+    float prev_yaw_rad = 0.0f;
     core::imu_sample imu{};
     s_pi_left.set_gains(wheel_gains());
     s_pi_right.set_gains(wheel_gains());
+    s_prim.set_config(primitive_cfg());
+    s_est.init(core::pose{}, geometry::wheel_track_m, 0.0f, 0.0f);
+    s_est.set_wheel_scale(k_m_per_count_l, k_m_per_count_r);
 
     auto halt = [&](uint64_t now_us, const char* why) {
         ph = bench_phase::halted;
@@ -288,6 +296,10 @@ void ctrl_task(void*) {
         const core::wheel_sample ws = s_encoders.step(now_us);
         core::imu_sample fresh{};
         if (s_imu_mbox.read(fresh)) imu = fresh;
+        if (now_us - imu.timestamp_us > timing::stale_imu_us) imu.status = core::sample_status::stale;
+        const core::pose pose = s_est.step(dt_s, ws, imu, nullptr, now_us);
+        turned_rad += core::wrap_angle_rad(pose.angle_rad - prev_yaw_rad);
+        prev_yaw_rad = pose.angle_rad;
 
         if (ph != bench_phase::halted && gpio_get_level(static_cast<gpio_num_t>(pins::abort_btn_gpio)) == 0) {
             halt(now_us, "ABORT button: motors off, STBY low");
@@ -297,66 +309,63 @@ void ctrl_task(void*) {
         const bool touched = s_start_request.exchange(false);
         if ((ph == bench_phase::waiting || ph == bench_phase::done) && touched) {
             ph = bench_phase::rest;
-            move_idx = 0u;
+            step_idx = 0u;
             phase_start_us = now_us;
-            rest_us = k_first_rest_us;  // STBY settles, the robot is still
+            rest_us = k_first_rest_us;
             s_stby_want.store(true);
             xTaskNotifyGive(s_sensor_io_handle);
-            (void)s_ch_ctrl.push_text(now_us, "START: 2 spins x4 turns, then 1 m fwd");
+            (void)s_ch_ctrl.push_text(now_us, "START: A 1 m x3, B turns, S spin, C square");
         }
         if (ph == bench_phase::wait_touch && touched) {
             ph = bench_phase::rest;
             phase_start_us = now_us;
-            rest_us = k_first_rest_us;  // hands off the robot before it moves
-            (void)s_ch_ctrl.push_text(now_us, "touch: next move in 2 s, hands off");
+            rest_us = k_first_rest_us;
+            (void)s_ch_ctrl.push_text(now_us, "touch: next step in 2 s, hands off");
         }
         if (ph == bench_phase::rest && now_us - phase_start_us >= rest_us) {
             rest_us = k_rest_us;
-            if (move_idx < k_move_count) {
+            if (step_idx < k_step_count) {
+                const bench_step& st = k_steps[step_idx];
+                start_pose = pose;
+                turned_rad = 0.0f;
+                if (st.kind == step_kind::drive) {
+                    s_prim.start_drive_distance(pose, st.amount, k_drive_mps, now_us);
+                } else {
+                    // Timeout: profile time + 10 s (the 10-turn spin takes ~32 s).
+                    const float t_s = std::fabs(st.amount * core::k_deg_to_rad) / tuning::max_turn_rate_radps + 10.0f;
+                    s_prim.start_turn_by(pose, st.amount * core::k_deg_to_rad, tuning::max_turn_rate_radps, now_us,
+                                         static_cast<uint64_t>(t_s * 1.0e6f));
+                }
                 s_pi_left.reset();
                 s_pi_right.reset();
-                ph = bench_phase::move;
+                ph = bench_phase::run;
                 phase_start_us = now_us;
-                move_start_us = now_us;
-                start_count_l = ws.left_count;
-                start_count_r = ws.right_count;
-                start_yaw_rad = imu.yaw_rad;
-                const calib_move& m = k_moves[move_idx];
+                step_start_us = now_us;
                 char line[core::k_telem_text_max];
-                std::snprintf(line, sizeof(line), "m%" PRIu32 " %s %d mm per wheel", move_idx + 1u, m.name,
-                              static_cast<int>(std::lround(m.dist_m * 1000.0f)));
+                std::snprintf(line, sizeof(line), "s%" PRIu32 " %s", step_idx + 1u, st.name);
                 (void)s_ch_ctrl.push_text(now_us, line);
             } else {
                 ph = bench_phase::done;
                 s_stby_want.store(false);
                 xTaskNotifyGive(s_sensor_io_handle);
-                (void)s_ch_ctrl.push_text(now_us, "DONE: measure the return, touch repeats");
+                (void)s_ch_ctrl.push_text(now_us, "DONE: touch repeats everything");
             }
         }
 
-        // ---- profile
-        const calib_move& mv = k_moves[(move_idx < k_move_count) ? move_idx : k_move_count - 1u];
-        const float t_move_s = static_cast<float>(now_us - move_start_us) * 1e-6f;
-        float target_mps = 0.0f;
-        float target_pos_m = 0.0f;
-        if (ph == bench_phase::move || ph == bench_phase::settle) {
-            const profile_point p = profile_at(mv.speed_mps, mv.accel_mps2, mv.dist_m, t_move_s);
-            target_pos_m = p.pos_m;
-            if (ph == bench_phase::move) target_mps = p.speed_mps;
-            if (ph == bench_phase::move && p.finished) {
-                ph = bench_phase::settle;
-                phase_start_us = now_us;
-            }
+        // ---- primitive -> wheel targets -> wheel loops (only while a step runs)
+        const bench_step& cur = k_steps[(step_idx < k_step_count) ? step_idx : k_step_count - 1u];
+        perabot::control::primitive_output po{};
+        if (ph == bench_phase::run) {
+            po = s_prim.step(pose, dt_s, now_us);
         }
-        const float pos_l_m = static_cast<float>(ws.left_count - start_count_l) * k_m_per_count_l;
-        const float pos_r_m = static_cast<float>(ws.right_count - start_count_r) * k_m_per_count_r;
-        const float tgt_l = mv.sign_l * target_mps;
-        const float tgt_r = mv.sign_r * target_mps;
-
-        // ---- wheel loops: only while the profile runs
+        const bool running = (ph == bench_phase::run) && po.status == perabot::control::primitive_status::running;
+        const float tgt_l = running ? po.target.left_speed_mps : 0.0f;
+        const float tgt_r = running ? po.target.right_speed_mps : 0.0f;
+        const float pos_l_m = static_cast<float>(ws.left_count) * k_m_per_count_l;
+        const float pos_r_m = static_cast<float>(ws.right_count) * k_m_per_count_r;
         float volts_l = 0.0f;
         float volts_r = 0.0f;
-        if (ph == bench_phase::move) {
+        if (running) {
             volts_l = s_pi_left.step(tgt_l, ws.left_speed_mps, pos_l_m, dt_s);
             volts_r = s_pi_right.step(tgt_r, ws.right_speed_mps, pos_r_m, dt_s);
         } else {
@@ -380,58 +389,61 @@ void ctrl_task(void*) {
             }
         }
 
-        // ---- one record per tick while the sequence runs (rest and waits too: IMU drift at standstill)
-        if (ph == bench_phase::move || ph == bench_phase::settle || ph == bench_phase::rest ||
-            ph == bench_phase::wait_touch) {
-            core::telem_calib_sample c{};
-            c.move = static_cast<uint16_t>((ph == bench_phase::move || ph == bench_phase::settle) ? move_idx + 1u
-                                                                                                  : move_idx);
-            c.phase = static_cast<uint8_t>(ph);
-            c.kind = static_cast<uint8_t>(mv.kind);
-            c.t_move_us = static_cast<uint32_t>(now_us - move_start_us);
-            c.target_mps = target_mps;
-            c.target_pos_m = target_pos_m;
-            c.pos_left_m = pos_l_m;
-            c.pos_right_m = pos_r_m;
-            c.speed_left_mps = ws.left_speed_mps;
-            c.speed_right_mps = ws.right_speed_mps;
-            c.volts_left = volts_l;
-            c.volts_right = volts_r;
-            c.imu_yaw_rad = imu.yaw_rad;
-            c.imu_seq = imu.seq;
-            (void)s_ch_ctrl.push(now_us, core::telem_record_type::calib_sample, &c, sizeof(c));
+        // ---- one record per tick while the sequence runs
+        if (ph == bench_phase::run || ph == bench_phase::rest || ph == bench_phase::wait_touch) {
+            core::telem_motion_sample m{};
+            m.step = static_cast<uint16_t>(ph == bench_phase::run ? step_idx + 1u : step_idx);
+            m.phase = static_cast<uint8_t>(ph);
+            m.kind = static_cast<uint8_t>(cur.kind);
+            m.t_step_us = static_cast<uint32_t>(now_us - step_start_us);
+            m.x_m = pose.x_m;
+            m.y_m = pose.y_m;
+            m.yaw_rad = pose.angle_rad;
+            m.ref_yaw_rad = s_prim.reference_yaw_rad();
+            m.vx_mps = running ? s_prim.twist_vx_mps() : 0.0f;
+            m.omega_radps = running ? s_prim.twist_omega_radps() : 0.0f;
+            m.target_left_mps = tgt_l;
+            m.target_right_mps = tgt_r;
+            m.volts_left = volts_l;
+            m.volts_right = volts_r;
+            (void)s_ch_ctrl.push(now_us, core::telem_record_type::motion_sample, &m, sizeof(m));
         }
 
-        // ---- end of settle: summary line, then rest or wait for the tape measurement
-        if (ph == bench_phase::settle && now_us - phase_start_us >= k_settle_us) {
-            const float dyaw_deg = (imu.yaw_rad - start_yaw_rad) * core::k_rad_to_deg;
-            char yaw[32];
-            char dl[32];
-            char dr[32];
-            fmt_tenths(yaw, sizeof(yaw), tenths(dyaw_deg));
-            fmt_tenths(dl, sizeof(dl), tenths(pos_l_m * 1000.0f));
-            fmt_tenths(dr, sizeof(dr), tenths(pos_r_m * 1000.0f));
+        // ---- step finished: summary in the step's own frame, then rest or wait for a measurement
+        if (ph == bench_phase::run && !running) {
+            const float dx = pose.x_m - start_pose.x_m;
+            const float dy = pose.y_m - start_pose.y_m;
+            const float c0 = std::cos(start_pose.angle_rad);
+            const float s0 = std::sin(start_pose.angle_rad);
+            const float along = dx * c0 + dy * s0;
+            const float side = -dx * s0 + dy * c0;
+            const float dyaw_deg = core::wrap_angle_rad(pose.angle_rad - start_pose.angle_rad) * core::k_rad_to_deg;
+            char a[32];
+            char b[32];
+            char c[32];
             char line[160];  // worst case for the compiler; real lines are < 47 chars (push_text keeps 47)
-            if (mv.kind == move_kind::spin) {
-                // Effective track: wheel distance difference / IMU turn (both wheels at the nominal m/count).
-                const float dyaw = imu.yaw_rad - start_yaw_rad;
-                const float track_mm = (std::fabs(dyaw) > 0.1f) ? 1000.0f * (pos_r_m - pos_l_m) / dyaw : 0.0f;
-                std::snprintf(line, sizeof(line), "m%" PRIu32 " yaw %s L %s R %s trk %d", move_idx + 1u, yaw, dl, dr,
-                              static_cast<int>(std::lround(track_mm)));
+            const char* st = (po.status == perabot::control::primitive_status::completed) ? "ok" : "TIMEOUT";
+            if (cur.kind == step_kind::drive) {
+                fmt_tenths(a, sizeof(a), tenths(along * 1000.0f));
+                fmt_tenths(b, sizeof(b), tenths(side * 1000.0f));
+                fmt_tenths(c, sizeof(c), tenths(dyaw_deg));
+                std::snprintf(line, sizeof(line), "s%" PRIu32 " drv %s side %s yaw %s %s", step_idx + 1u, a, b, c, st);
             } else {
-                std::snprintf(line, sizeof(line), "m%" PRIu32 " yaw %s deg L %s R %s mm", move_idx + 1u, yaw, dl, dr);
+                // Turned angle (summed per tick, so whole turns count) and its error vs the command.
+                const float turned = turned_rad * core::k_rad_to_deg;
+                fmt_tenths(a, sizeof(a), tenths(turned));
+                fmt_tenths(b, sizeof(b), tenths(turned - cur.amount));
+                std::snprintf(line, sizeof(line), "s%" PRIu32 " turn %s err %s deg %s", step_idx + 1u, a, b, st);
             }
             (void)s_ch_ctrl.push_text(now_us, line);
             phase_start_us = now_us;
-            if (mv.wait_touch) {
+            if (cur.prompt != nullptr) {
                 ph = bench_phase::wait_touch;
-                (void)s_ch_ctrl.push_text(now_us, mv.kind == move_kind::straight && mv.sign_l > 0.0f
-                                                      ? "MEASURE fwd distance, then touch B7"
-                                                      : "stopped: touch B7 for the next move");
+                (void)s_ch_ctrl.push_text(now_us, cur.prompt);
             } else {
                 ph = bench_phase::rest;
             }
-            ++move_idx;
+            ++step_idx;
         }
 
         // ---- live plot in telem_rx.py (100 Hz)
@@ -443,7 +455,9 @@ void ctrl_task(void*) {
             s.meas_right_mps = ws.right_speed_mps;
             s.duty_left = out.left_duty01;
             s.duty_right = out.right_duty01;
-            s.yaw_rad = imu.yaw_rad;
+            s.x_m = pose.x_m;
+            s.y_m = pose.y_m;
+            s.yaw_rad = pose.angle_rad;
             s.exec_us = static_cast<uint32_t>(s_clock.now_us() - now_us);
             s.period_us = static_cast<uint32_t>(period_us);
             s.mode = static_cast<uint8_t>(ph);
@@ -738,16 +752,13 @@ extern "C" void app_main(void) {
 #if defined(CONFIG_PERABOT_TELEM_WIFI)
         ESP_LOGE(k_tag, "WiFi init failed (empty SSID in sdkconfig.wifi?). UART summaries only.");
 #else
-        ESP_LOGI(k_tag, "competition build: radio not built in. UART summaries only (no calib_fit.py data).");
+        ESP_LOGI(k_tag, "competition build: radio not built in. UART summaries only (no motion_check.py data).");
 #endif
     }
-    ESP_LOGI(k_tag, "Odometry calibration bench: %u moves, track %.1f mm, wheels L %.2f R %.2f mm, IMU sign %+.0f. "
-             "Touch B7 to start.", static_cast<unsigned>(k_move_count),
-             static_cast<double>(geometry::wheel_track_m * 1000.0f),
-             static_cast<double>(geometry::wheel_diameter_left_m * 1000.0f),
-             static_cast<double>(geometry::wheel_diameter_right_m * 1000.0f),
-             static_cast<double>(geometry::imu_yaw_sign));
-    ESP_LOGI(k_tag, "Summary per move: yaw change (IMU, deg), L / R wheel distance (mm), spins: effective track (mm)");
+    ESP_LOGI(k_tag, "Motion bench: %u steps. heading kp %.1f /s, turn tol %.1f deg, drive %.2f m/s. Touch B7.",
+             static_cast<unsigned>(k_step_count), static_cast<double>(tuning::heading_kp_per_s),
+             static_cast<double>(tuning::turn_heading_tol_rad * core::k_rad_to_deg), static_cast<double>(k_drive_mps));
+    ESP_LOGI(k_tag, "Summary per step: drive = along / side mm + yaw change deg; turn = turned deg + error");
 
     // SENSOR_IO first so its handle exists before CTRL can notify it.
     (void)xTaskCreatePinnedToCore(sensor_io_task, "SENSOR_IO", timing::stack_bytes_sensor_io, nullptr,

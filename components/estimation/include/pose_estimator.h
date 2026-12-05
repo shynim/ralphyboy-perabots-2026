@@ -28,9 +28,16 @@ public:
 
     core::pose latest() const noexcept;
 
+    // Metres per encoder count, per wheel (pi x diameter / cpr). Once set, distance and the encoder turn rate
+    // come from the counts themselves, exact whatever speed filter the encoder driver uses. Not set (tests,
+    // old benches): from the wheel_sample speeds x dt as before.
+    void set_wheel_scale(float m_per_count_left, float m_per_count_right) noexcept;
+
 private:
     core::pose state_{};
     float track_m_{0.122f};
+    float m_per_count_l_{0.0f};
+    float m_per_count_r_{0.0f};
     float imu_yaw_offset_rad_{0.0f};
     float imu_delay_us_{0.0f};
 

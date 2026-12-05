@@ -88,6 +88,25 @@ int main() {
     assert(approx_eq(p.y_m, -0.005f));
     assert(approx_eq(p.angle_rad, deg_to_rad(0.5f)));
 
+    // Counts mode (4c-2): distance and turn from counts x m/count, whatever the speed fields say.
+    pose_estimator ec;
+    ec.init(init_pose, 0.1212f, 0.0f, 0.0f);
+    ec.set_wheel_scale(0.0001f, 0.0001f);
+    (void)ec.step(0.005f, make_wheels(5000, 1, 0, 0, 0.0f, 0.0f), make_imu(5000, 1, 0.0f), nullptr, 5000);
+    // 1000 counts each = 0.1 m straight; speeds deliberately wrong (a lagging filter).
+    p = ec.step(0.005f, make_wheels(10000, 2, 1000, 1000, 0.05f, 0.05f), make_imu(10000, 2, 0.0f), nullptr, 10000);
+    assert(approx_eq(p.x_m, 0.1f, 1e-5f));
+    assert(approx_eq(p.y_m, 0.0f, 1e-5f));
+    // Unequal counts with no IMU sample: heading from the encoders, (dR - dL) / track.
+    perabot::core::imu_sample no_imu = make_imu(15000, 3, 0.0f);
+    no_imu.status = perabot::core::sample_status::stale;
+    pose_estimator ed;
+    ed.init(init_pose, 0.1212f, 0.0f, 0.0f);
+    ed.set_wheel_scale(0.0001f, 0.0001f);
+    (void)ed.step(0.005f, make_wheels(5000, 1, 0, 0, 0.0f, 0.0f), no_imu, nullptr, 5000);
+    p = ed.step(0.005f, make_wheels(10000, 2, -60, 60, 0.0f, 0.0f), no_imu, nullptr, 10000);
+    assert(approx_eq(p.angle_rad, 0.012f / 0.1212f, 1e-5f));
+
     std::printf("test_pose_estimator passed\n");
     return 0;
 }

@@ -40,6 +40,11 @@ void pose_estimator::init(const core::pose& initial_pose,
     has_applied_corr_ = false;
 }
 
+void pose_estimator::set_wheel_scale(float m_per_count_left, float m_per_count_right) noexcept {
+    m_per_count_l_ = (m_per_count_left > 0.0f) ? m_per_count_left : 0.0f;
+    m_per_count_r_ = (m_per_count_right > 0.0f) ? m_per_count_right : 0.0f;
+}
+
 core::pose pose_estimator::step(float dt_sec,
                                 const core::wheel_sample& wheels,
                                 const core::imu_sample& imu,
@@ -74,7 +79,15 @@ core::pose pose_estimator::step(float dt_sec,
                                      ((d_right != 0) ? static_cast<float>(d_right) : 1.0f)))
                                  : (wheels.right_speed_mps * safe_dt);
 
-        if (wheels.status == core::sample_status::ok &&
+        if (m_per_count_l_ > 0.0f && m_per_count_r_ > 0.0f) {
+            // Counts are the ground truth of how far each wheel rolled this tick.
+            const float dl_m = static_cast<float>(d_left) * m_per_count_l_;
+            const float dr_m = static_cast<float>(d_right) * m_per_count_r_;
+            (void)dist_l;
+            (void)dist_r;
+            ds = 0.5f * (dl_m + dr_m);
+            w_enc = (dr_m - dl_m) / (track_m_ * safe_dt);
+        } else if (wheels.status == core::sample_status::ok &&
             (std::fabs(wheels.left_speed_mps) > 1e-4f || std::fabs(wheels.right_speed_mps) > 1e-4f)) {
             ds = 0.5f * (wheels.left_speed_mps + wheels.right_speed_mps) * safe_dt;
             w_enc = (wheels.right_speed_mps - wheels.left_speed_mps) / track_m_;

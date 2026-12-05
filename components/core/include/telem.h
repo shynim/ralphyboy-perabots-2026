@@ -27,6 +27,7 @@ enum class telem_record_type : uint8_t {
     motor_id_sample = 8,
     wheel_loop_sample = 9,
     calib_sample = 10,
+    motion_sample = 11,
 };
 
 // record_type 1: one CTRL tick. Pose fields stay 0 until the estimator runs in CTRL.
@@ -181,6 +182,25 @@ struct telem_calib_sample {
     uint32_t imu_seq;         // imu_sample.seq: rises at ~100 Hz while the IMU is alive
 };
 static_assert(sizeof(telem_calib_sample) == config::tuning::log_payload_bytes, "calib sample must fill the payload");
+
+// record_type 11: one CTRL tick of the motion bench (step 4c-2): pose_estimator + primitives + wheel loops.
+struct telem_motion_sample {
+    uint16_t step;            // 1..N while a step runs, rests or waits after it; 0 before the first
+    uint8_t phase;            // 0 waiting, 1 run, 2 rest, 3 wait for touch, 4 done, 5 halted
+    uint8_t kind;             // 0 drive, 1 turn
+    uint32_t t_step_us;       // since this step started
+    float x_m;                // pose_estimator pose (encoder distance + IMU heading)
+    float y_m;
+    float yaw_rad;
+    float ref_yaw_rad;        // heading the primitive steers to (drive: start heading; turn: profile angle)
+    float vx_mps;             // primitive twist command
+    float omega_radps;
+    float target_left_mps;    // wheel targets after twist -> wheels
+    float target_right_mps;
+    float volts_left;         // wheel_pi outputs
+    float volts_right;
+};
+static_assert(sizeof(telem_motion_sample) == config::tuning::log_payload_bytes, "motion sample must fill the payload");
 
 // record_type 3: short event text, NUL-terminated within the payload.
 inline constexpr size_t k_telem_text_max = config::tuning::log_payload_bytes;

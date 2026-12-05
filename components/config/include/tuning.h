@@ -56,7 +56,17 @@ inline constexpr float piece_approach_speed_mps = 0.10f;
 inline constexpr float degraded_speed_cap_mps = 0.10f;
 inline constexpr float max_accel_mps2 = 0.50f;
 inline constexpr float max_turn_rate_radps = 2.00f;
-inline constexpr float turn_heading_tol_rad = 0.02617994f;  // ~1.5 deg
+inline constexpr float turn_heading_tol_rad = 0.00872665f;  // 0.5 deg (4c-2b: 1 deg let turns park 0.7 deg over)
+// Profiled drive / turn primitives (step 4c-2): IMU heading feedback on top of the wheel loops.
+inline constexpr float turn_accel_radps2 = 6.0f;          // wheel accel = 6 x track/2 = 0.36 m/s^2
+inline constexpr float heading_kp_per_s = 8.0f;           // rad/s per rad: ~0.13 s to halve a heading error
+inline constexpr float max_heading_corr_radps = 1.0f;     // wheel speed difference <= 1.0 x track = 0.12 m/s
+// Drive line hold (4c-2b): 10 rad/m = lean 0.57 deg per mm off the line; at 0.3 m/s an offset halves in ~0.25 s
+// (kept slower than the heading loop above). Lean limited to 3 deg.
+inline constexpr float line_kp_rad_per_m = 10.0f;
+inline constexpr float max_line_corr_rad = 0.05236f;
+inline constexpr float primitive_settle_s = 0.15f;        // still/in tolerance this long before 'completed'
+inline constexpr float primitive_finish_timeout_s = 1.0f; // after the profile; a turn then ends timed_out
 inline constexpr float pursuit_lookahead_min_m = 0.08f;
 inline constexpr float pursuit_lookahead_max_m = 0.12f;
 inline constexpr float wall_follow_target_m = 0.07f;

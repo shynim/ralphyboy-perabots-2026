@@ -1,9 +1,10 @@
-﻿#pragma once
+#pragma once
 
 #include <cstddef>
 #include <cstdint>
 
 #include "path_follower.h"
+#include "trapezoid_profile.h"
 #include "types.h"
 
 namespace perabot::control {
@@ -22,16 +23,31 @@ enum class primitive_status : uint8_t {
     aborted = 3
 };
 
+// drive_distance and turn_to follow a trapezoid profile (distance / angle) that the wheel loops track; the IMU
+// heading closes the loop on direction (Harrison's forward + rotation split on top of the per-wheel loops):
+//   drive: omega = heading_kp * (start heading - heading), clamped to max_heading_corr_radps
+//   turn:  omega = profile rate + heading_kp * (profile angle - heading), correction clamped the same way
+// Each ends when its profile is done and it has settled (turn: within yaw_tolerance_rad), or finish_timeout_s
+// after the profile (then a turn ends timed_out).
 struct primitive_config {
     float track_width_m;
     float max_linear_mps;
     float max_angular_radps;
     float linear_accel_mps2;
     float angular_accel_radps2;
-    float dist_tolerance_m;
-    float yaw_tolerance_rad;
+    float dist_tolerance_m;      // follow_path goal tolerance
+    float yaw_tolerance_rad;     // turn_to finish
     float lookahead_m;
     uint64_t default_timeout_us;
+    float heading_kp_per_s = 0.0f;          // rad/s per rad of heading error; 0 = no heading feedback
+    float max_heading_corr_radps = 0.0f;    // limit of that correction
+    float settle_s = 0.0f;                  // still at the end before completed
+    float finish_timeout_s = 1.0f;          // after the profile, give up settling
+    // Drive line hold (4c-2b): the held heading leans back toward the start line by line_kp x sideways offset
+    // (rad per m), limited to max_line_corr_rad. 0 = hold the start heading only (a leftover heading error then
+    // becomes a sideways offset that is never removed).
+    float line_kp_rad_per_m = 0.0f;
+    float max_line_corr_rad = 0.0f;
 };
 
 struct primitive_output {
@@ -60,6 +76,13 @@ public:
                        uint64_t now_us,
                        uint64_t timeout_us = 0ULL) noexcept;
 
+    // Turn by a signed angle (keeps the direction, e.g. -180 deg turns clockwise; turn_to takes the shortest way).
+    void start_turn_by(const core::pose& start_pose,
+                       float delta_yaw_rad,
+                       float max_yaw_rate_radps,
+                       uint64_t now_us,
+                       uint64_t timeout_us = 0ULL) noexcept;
+
     void start_follow_path(const float* path_x_m,
                            const float* path_y_m,
                            size_t path_len,
@@ -77,10 +100,15 @@ public:
 
     primitive_kind active_kind() const noexcept { return kind_; }
     primitive_status status() const noexcept { return status_; }
+    // Heading the controller is steering to right now (drive: start heading; turn: profile angle).
+    float reference_yaw_rad() const noexcept { return ref_yaw_rad_; }
+    float line_offset_m() const noexcept { return line_offset_m_; }
+    float twist_vx_mps() const noexcept { return cur_vx_mps_; }
+    float twist_omega_radps() const noexcept { return cur_omega_radps_; }
 
 private:
     primitive_config cfg_{
-        0.122f,       // track_width_m
+        0.1212f,      // track_width_m (effective, geometry.h)
         0.45f,        // max_linear_mps
         2.00f,        // max_angular_radps
         1.00f,        // linear_accel_mps2
@@ -105,6 +133,13 @@ private:
     const float* path_y_{nullptr};
     size_t path_len_{0u};
 
+    trapezoid_profile profile_{};
+    float t_move_s_{0.0f};      // since the move started
+    float t_after_s_{0.0f};     // since the profile finished
+    float t_settled_s_{0.0f};   // continuous time within tolerance after the profile
+    float ref_yaw_rad_{0.0f};
+    float start_yaw_rad_{0.0f};
+    float line_offset_m_{0.0f};  // drive: sideways from the start line, + = left of it
     float cur_vx_mps_{0.0f};
     float cur_omega_radps_{0.0f};
     float progress_{0.0f};

@@ -1,4 +1,4 @@
-﻿#include "primitives.h"
+#include "primitives.h"
 
 #include <cmath>
 
@@ -64,6 +64,13 @@ void primitives::start_drive_distance(const core::pose& start_pose,
     target_distance_m_ = distance_m;
     const float mag = (std::fabs(speed_mps) > 1e-3f) ? std::fabs(speed_mps) : 0.20f;
     cmd_speed_mps_ = core::clamp_float(mag, 0.02f, cfg_.max_linear_mps);
+    profile_.start(distance_m, cmd_speed_mps_, cfg_.linear_accel_mps2);
+    start_yaw_rad_ = start_pose.angle_rad;
+    ref_yaw_rad_ = start_pose.angle_rad;  // hold the heading it started with (and the line, see step)
+    line_offset_m_ = 0.0f;
+    t_move_s_ = 0.0f;
+    t_after_s_ = 0.0f;
+    t_settled_s_ = 0.0f;
     progress_ = 0.0f;
     start_time_us_ = now_us;
     timeout_us_ = (timeout_us > 0ULL) ? timeout_us : cfg_.default_timeout_us;
@@ -74,14 +81,30 @@ void primitives::start_turn_to(const core::pose& start_pose,
                                float max_yaw_rate_radps,
                                uint64_t now_us,
                                uint64_t timeout_us) noexcept {
+    start_turn_by(start_pose, core::wrap_angle_rad(target_yaw_rad - start_pose.angle_rad), max_yaw_rate_radps, now_us,
+                  timeout_us);
+}
+
+void primitives::start_turn_by(const core::pose& start_pose,
+                               float delta_yaw_rad,
+                               float max_yaw_rate_radps,
+                               uint64_t now_us,
+                               uint64_t timeout_us) noexcept {
     kind_ = primitive_kind::turn_to;
     status_ = primitive_status::running;
     start_pose_ = start_pose;
-    target_yaw_rad_ = core::wrap_angle_rad(target_yaw_rad);
+    target_yaw_rad_ = core::wrap_angle_rad(start_pose.angle_rad + delta_yaw_rad);
     const float mag = (std::fabs(max_yaw_rate_radps) > 1e-3f)
                           ? std::fabs(max_yaw_rate_radps)
                           : 1.20f;
     cmd_yaw_rate_radps_ = core::clamp_float(mag, 0.10f, cfg_.max_angular_radps);
+    // The profile runs on the unwrapped angle from the start heading, in the sign given.
+    start_yaw_rad_ = start_pose.angle_rad;
+    ref_yaw_rad_ = start_pose.angle_rad;
+    profile_.start(delta_yaw_rad, cmd_yaw_rate_radps_, cfg_.angular_accel_radps2);
+    t_move_s_ = 0.0f;
+    t_after_s_ = 0.0f;
+    t_settled_s_ = 0.0f;
     progress_ = 0.0f;
     start_time_us_ = now_us;
     timeout_us_ = (timeout_us > 0ULL) ? timeout_us : cfg_.default_timeout_us;
@@ -149,71 +172,63 @@ primitive_output primitives::step(const core::pose& current_pose,
     float desired_vx = 0.0f;
     float desired_omega = 0.0f;
 
-    if (kind_ == primitive_kind::drive_distance) {
-        const float dx = current_pose.x_m - start_pose_.x_m;
-        const float dy = current_pose.y_m - start_pose_.y_m;
-        const float signed_prog =
-            dx * std::cos(start_pose_.angle_rad) + dy * std::sin(start_pose_.angle_rad);
-        const float abs_target = std::fabs(target_distance_m_);
-        const float dir = (target_distance_m_ >= 0.0f) ? 1.0f : -1.0f;
-        const float rem = (target_distance_m_ >= 0.0f)
-                              ? (target_distance_m_ - signed_prog)
-                              : (-target_distance_m_ + signed_prog);
+    if (kind_ == primitive_kind::drive_distance || kind_ == primitive_kind::turn_to) {
+        t_move_s_ += safe_dt;
+        const profile_point pp = profile_.at(t_move_s_);
+        const float total = std::fabs(profile_.distance());
+        progress_ = (total > 1e-6f) ? core::clamp_float(std::fabs(pp.pos) / total, 0.0f, 1.0f) : 1.0f;
 
-        if (abs_target > 1e-4f) {
-            progress_ = core::clamp_float(signed_prog / abs_target, 0.0f, 1.0f);
+        float vx = 0.0f;
+        float omega_ff = 0.0f;
+        if (kind_ == primitive_kind::drive_distance) {
+            vx = pp.speed;  // distance comes from the wheel loops tracking this profile, not from the pose
+            // Line hold: left of the start line going forward -> aim a little right; going backward the robot
+            // moves the other way for the same heading, so the lean flips with the direction.
+            const float c0 = std::cos(start_yaw_rad_);
+            const float s0 = std::sin(start_yaw_rad_);
+            line_offset_m_ = -(current_pose.x_m - start_pose_.x_m) * s0 + (current_pose.y_m - start_pose_.y_m) * c0;
+            const float dir = (target_distance_m_ < 0.0f) ? -1.0f : 1.0f;
+            const float lean = core::clamp_float(cfg_.line_kp_rad_per_m * line_offset_m_, -cfg_.max_line_corr_rad,
+                                                 cfg_.max_line_corr_rad);
+            ref_yaw_rad_ = core::wrap_angle_rad(start_yaw_rad_ - dir * lean);
         } else {
-            progress_ = 1.0f;
+            ref_yaw_rad_ = start_yaw_rad_ + pp.pos;
+            omega_ff = pp.speed;
+        }
+        const float heading_err = core::wrap_angle_rad(ref_yaw_rad_ - current_pose.angle_rad);
+        const float corr = core::clamp_float(cfg_.heading_kp_per_s * heading_err, -cfg_.max_heading_corr_radps,
+                                             cfg_.max_heading_corr_radps);
+
+        if (pp.finished) {
+            t_after_s_ += safe_dt;
+            const bool in_tol = (kind_ == primitive_kind::drive_distance) ||
+                                (std::fabs(core::wrap_angle_rad(target_yaw_rad_ - current_pose.angle_rad)) <=
+                                 cfg_.yaw_tolerance_rad);
+            t_settled_s_ = in_tol ? (t_settled_s_ + safe_dt) : 0.0f;
+            if (in_tol && t_settled_s_ >= cfg_.settle_s) {
+                status_ = primitive_status::completed;
+            } else if (t_after_s_ >= cfg_.finish_timeout_s) {
+                status_ = in_tol ? primitive_status::completed : primitive_status::timed_out;
+            }
+            if (status_ != primitive_status::running) {
+                progress_ = 1.0f;
+                cur_vx_mps_ = 0.0f;
+                cur_omega_radps_ = 0.0f;
+                out.status = status_;
+                out.progress = progress_;
+                return out;
+            }
         }
 
-        if (std::fabs(rem) <= cfg_.dist_tolerance_m) {
-            status_ = primitive_status::completed;
-            progress_ = 1.0f;
-            cur_vx_mps_ = 0.0f;
-            cur_omega_radps_ = 0.0f;
-            out.status = status_;
-            out.progress = progress_;
-            return out;
-        }
-
-        const float stop_ramp_speed =
-            std::sqrt(2.0f * cfg_.linear_accel_mps2 * std::fabs(rem));
-        const float speed_cap =
-            (stop_ramp_speed < cmd_speed_mps_) ? stop_ramp_speed : cmd_speed_mps_;
-        const float min_creep = (std::fabs(rem) > cfg_.dist_tolerance_m) ? 0.05f : 0.0f;
-        const float mag = (speed_cap > min_creep) ? speed_cap : min_creep;
-        const float step_dir = (rem >= 0.0f) ? dir : -dir;
-        desired_vx = step_dir * mag;
-        desired_omega = 0.0f;
-    } else if (kind_ == primitive_kind::turn_to) {
-        const float err = core::wrap_angle_rad(target_yaw_rad_ - current_pose.angle_rad);
-        const float total_err = core::wrap_angle_rad(target_yaw_rad_ - start_pose_.angle_rad);
-        if (std::fabs(total_err) > 1e-4f) {
-            const float done = std::fabs(total_err) - std::fabs(err);
-            progress_ = core::clamp_float(done / std::fabs(total_err), 0.0f, 1.0f);
-        } else {
-            progress_ = 1.0f;
-        }
-
-        if (std::fabs(err) <= cfg_.yaw_tolerance_rad) {
-            status_ = primitive_status::completed;
-            progress_ = 1.0f;
-            cur_vx_mps_ = 0.0f;
-            cur_omega_radps_ = 0.0f;
-            out.status = status_;
-            out.progress = progress_;
-            return out;
-        }
-
-        const float ramp_rate =
-            std::sqrt(2.0f * cfg_.angular_accel_radps2 * std::fabs(err));
-        const float rate_cap =
-            (ramp_rate < cmd_yaw_rate_radps_) ? ramp_rate : cmd_yaw_rate_radps_;
-        const float min_rate = 0.25f;
-        const float mag = (rate_cap > min_rate) ? rate_cap : min_rate;
-        desired_vx = 0.0f;
-        desired_omega = (err >= 0.0f) ? mag : -mag;
-    } else if (kind_ == primitive_kind::follow_path) {
+        // Profiles already limit acceleration, so no extra slew here.
+        cur_vx_mps_ = vx;
+        cur_omega_radps_ = omega_ff + corr;
+        out.target = twist_to_wheels(cur_vx_mps_, cur_omega_radps_, cfg_.track_width_m, cfg_.max_linear_mps);
+        out.status = status_;
+        out.progress = progress_;
+        return out;
+    }
+    if (kind_ == primitive_kind::follow_path) {
         if (path_x_ == nullptr || path_y_ == nullptr || path_len_ == 0u) {
             status_ = primitive_status::aborted;
             cur_vx_mps_ = 0.0f;
