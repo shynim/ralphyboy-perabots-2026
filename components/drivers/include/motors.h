@@ -29,6 +29,8 @@ public:
     void set_rail_voltage(float rail_v) noexcept;
     void set_deadband(float left_duty, float right_duty) noexcept;
     void set_slew_limit(float max_duty_per_sec) noexcept;
+    // Opposite volts needed before a wheel reverses (see tuning::motor_reverse_volts).
+    void set_reverse_threshold(float volts) noexcept;
 
     motor_step_output apply_wheel_targets(const core::wheel_target& target,
                                           float left_volts_cmd,
@@ -59,6 +61,7 @@ private:
     float deadband_left_{0.0f};
     float deadband_right_{0.0f};
     float max_duty_slew_per_s_{8.0f};
+    float reverse_threshold_v_{0.8f};
 
     float current_left_duty_{0.0f};
     float current_right_duty_{0.0f};

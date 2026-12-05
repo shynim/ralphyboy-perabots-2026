@@ -15,11 +15,30 @@ inline constexpr float max_wheel_speed_mps = 0.70f;
 inline constexpr float dir_change_hysteresis = 0.05f;
 inline constexpr float motor_slew_volts_per_s = 24.0f;
 
-inline constexpr float wheel_ff_ks = 0.45f;
-inline constexpr float wheel_ff_kv = 6.5f;
-inline constexpr float wheel_ff_ka = 0.25f;
-inline constexpr float wheel_pi_kp = 1.2f;
-inline constexpr float wheel_pi_ki = 8.0f;
+// Wheel model from the motor ID bench (5 Dec 2026, on the floor, tools/motor_fit.py, apps/l2_motor_id):
+// Km 0.120 m/s per V (both wheels, both directions within 1 %), bias 0.78 V, Tm 118 ms.
+// Feedforward (Harrison): ks = bias, kv = 1/Km, ka = Tm/Km.
+inline constexpr float wheel_ff_ks = 0.78f;   // V: stiction, added in the direction of travel
+inline constexpr float wheel_ff_kv = 8.32f;   // V per m/s
+inline constexpr float wheel_ff_ka = 0.98f;   // V per m/s^2
+// wheel_pi = Harrison's PD on position: kp on speed error (his Kd), ki on position error from counts (his Kp).
+// His formulas (zeta 0.707, Td = Tm) give kp 58, ki 2268. Floor bench 4b-2 (5 Dec, log 20261205_090731):
+//   kp 58: stable only with a 1-tick speed window (2 ticks -> oscillates), ~0.9 V jitter, reversals from noise.
+//   kp 14.5 (x0.25) + ki 2268: same accuracy (end error <= 0.3 mm), 0.27 V jitter, no reversals -> chosen,
+//   like his mazerunner, which also runs far less speed gain than the formula.
+inline constexpr float wheel_pi_kp = 14.5f;   // V per m/s of speed error
+inline constexpr float wheel_pi_ki = 2268.0f; // V per m of position error
+// Position term limit (ki x position error). The target position is held within this of the wheel, so a blocked
+// wheel cannot build up a lurch. 4 V = 1.8 mm at ki 2268.
+inline constexpr float wheel_pi_max_integrator_volts = 4.0f;
+inline constexpr float wheel_pi_reverse_freeze_s = 0.04f;
+// motor_driver reverses a wheel (I2C direction handshake, one tick at 0 V) only for an opposite command bigger
+// than this, about the stiction volts; a smaller one gives 0 V instead (it could not move the wheel anyway).
+inline constexpr float motor_reverse_volts = 0.8f;
+// encoders_driver speed = counts over the last N CTRL ticks (1..4). Fixed, so the loop delay never changes
+// with speed (the old rule averaged 4 ticks below 20 counts/tick, ~0.4 m/s). Keep 1: every extra tick of
+// delay costs phase margin (4b-2: window 2 made kp 58 oscillate). 1 count per tick = 19.8 mm/s of noise.
+inline constexpr uint32_t encoder_speed_window_ticks = 1u;
 
 inline constexpr float lidar_target_rpm = 250.0f;
 inline constexpr float lidar_motor_init_duty = 0.50f;

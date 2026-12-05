@@ -25,6 +25,7 @@ enum class telem_record_type : uint8_t {
     sonar_sample = 6,
     cpu_stats = 7,
     motor_id_sample = 8,
+    wheel_loop_sample = 9,
 };
 
 // record_type 1: one CTRL tick. Pose fields stay 0 until the estimator runs in CTRL.
@@ -140,6 +141,26 @@ struct telem_motor_id_sample {
 };
 static_assert(sizeof(telem_motor_id_sample) == config::tuning::log_payload_bytes,
               "motor id sample must fill the payload");
+
+// record_type 9: one CTRL tick of the closed-loop wheel bench (step 4b): profile target vs both wheels.
+struct telem_wheel_loop_sample {
+    uint16_t move;            // 1..N while a move runs or settles, 0 before the first
+    uint8_t phase;            // 0 waiting, 1 move, 2 settle, 3 rest, 4 done, 5 halted
+    uint8_t config;           // index into the bench's controller configs (FF only, PI x0.5, ...)
+    uint32_t t_move_us;       // since this move started
+    float target_mps;         // profile speed, same for both wheels (signed)
+    float target_pos_m;       // profile distance since the move started
+    float pos_left_m;         // wheel distance since the move started (counts x m/count)
+    float pos_right_m;
+    float speed_left_mps;     // encoders_driver speed, what wheel_pi saw
+    float speed_right_mps;
+    float volts_left;         // wheel_pi output (ff + p + i), before the motor driver
+    float volts_right;
+    float integ_left_v;       // wheel_pi position term (ki x position error), V
+    float integ_right_v;
+};
+static_assert(sizeof(telem_wheel_loop_sample) == config::tuning::log_payload_bytes,
+              "wheel loop sample must fill the payload");
 
 // record_type 3: short event text, NUL-terminated within the payload.
 inline constexpr size_t k_telem_text_max = config::tuning::log_payload_bytes;

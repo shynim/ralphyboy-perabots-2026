@@ -229,6 +229,8 @@ int main() {
     governor gov;
     gov.set_limits(0.14f, 0.35f, 0.50f, 500000ULL);
 
+    float wheel_pos_l_m = 0.0f;
+    float wheel_pos_r_m = 0.0f;
     wheel_pi left_pi;
     wheel_pi right_pi;
     wheel_pi_gains gains{};
@@ -321,14 +323,16 @@ int main() {
             gov.filter_target(pout.target, est_pose, live_obs, sonars, now_us, now_us - 10000ULL, &g_status);
         assert(g_status.state != governor_state::stop);
 
-        const float v_l = left_pi.step(safe_wt.left_speed_mps, meas_l_mps, k_dt_s);
-        const float v_r = right_pi.step(safe_wt.right_speed_mps, meas_r_mps, k_dt_s);
+        const float v_l = left_pi.step(safe_wt.left_speed_mps, meas_l_mps, wheel_pos_l_m, k_dt_s);
+        const float v_r = right_pi.step(safe_wt.right_speed_mps, meas_r_mps, wheel_pos_r_m, k_dt_s);
         assert(std::fabs(v_l) <= 6.0f && std::fabs(v_r) <= 6.0f);
 
         const float tau = 0.03f;
         const float alpha_plant = k_dt_s / (tau + k_dt_s);
         meas_l_mps += alpha_plant * (safe_wt.left_speed_mps - meas_l_mps);
         meas_r_mps += alpha_plant * (safe_wt.right_speed_mps - meas_r_mps);
+        wheel_pos_l_m += meas_l_mps * k_dt_s;
+        wheel_pos_r_m += meas_r_mps * k_dt_s;
 
         const float v_mid = 0.5f * (meas_l_mps + meas_r_mps);
         const float omega_actual = (meas_r_mps - meas_l_mps) / k_track_width_m;

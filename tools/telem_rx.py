@@ -54,6 +54,9 @@ TYPES[7] = ("cpu", struct.Struct("<12HI2H4I"),
 TYPES[8] = ("motor_id", struct.Struct("<2I2i6f2BHI"),
             ["run", "t_run_us", "count_left", "count_right", "volts_left", "volts_right", "duty_left", "duty_right",
              "speed_left_mps", "speed_right_mps", "phase", "flags", "reserved0", "reserved1"])
+TYPES[9] = ("wheel_loop", struct.Struct("<H2BI10f"),
+            ["move", "phase", "config", "t_move_us", "target_mps", "target_pos_m", "pos_left_m", "pos_right_m",
+             "speed_left_mps", "speed_right_mps", "volts_left", "volts_right", "integ_left_v", "integ_right_v"])
 # loop_stats items / max_age_us / extra meaning per task (see main.cpp fields_for)
 STAT_FIELDS = {"CTRL": ("cycles", "imu age", "obstacle age"), "IO": ("sonars", "sonar age", "sonar step"),
                "IMU": ("samples", "sample age", "max gap"), "LIDAR": ("sectors", None, "rpm x10"),

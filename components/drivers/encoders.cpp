@@ -1,17 +1,10 @@
 #include "encoders.h"
 
 #include "geometry.h"
+#include "tuning.h"
 #include "units.h"
 
 namespace perabot::drivers {
-
-namespace {
-
-int64_t abs64(int64_t v) noexcept {
-    return (v < 0) ? -v : v;
-}
-
-}  // namespace
 
 bool encoders_driver::init(pulse_counter* left_pcnt,
                            pulse_counter* right_pcnt,
@@ -29,6 +22,7 @@ bool encoders_driver::init(pulse_counter* left_pcnt,
     cpr_l_ = static_cast<float>(config::geometry::encoder_cpr_left);
     cpr_r_ = static_cast<float>(config::geometry::encoder_cpr_right);
     set_count_signs(config::geometry::encoder_sign_left, config::geometry::encoder_sign_right);
+    set_speed_window(config::tuning::encoder_speed_window_ticks);
 
     has_prev_ = false;
     prev_time_us_ = 0ULL;
@@ -63,6 +57,10 @@ void encoders_driver::set_geometry(float wheel_diameter_m,
 void encoders_driver::set_count_signs(int8_t sign_l, int8_t sign_r) noexcept {
     sign_l_ = (sign_l < 0) ? -1 : 1;
     sign_r_ = (sign_r < 0) ? -1 : 1;
+}
+
+void encoders_driver::set_speed_window(size_t n) noexcept {
+    speed_window_ = (n < 1u) ? 1u : (n > k_speed_avg_window) ? k_speed_avg_window : n;
 }
 
 core::wheel_sample encoders_driver::step(uint64_t now_us) noexcept {
@@ -111,19 +109,16 @@ core::wheel_sample encoders_driver::step(uint64_t now_us) noexcept {
         hist_count_ += 1u;
     }
 
-    int64_t sum_dl = dl;
-    int64_t sum_dr = dr;
-    float sum_dt = dt_s;
-
-    if (abs64(dl) < k_low_count_threshold || abs64(dr) < k_low_count_threshold) {
-        sum_dl = 0;
-        sum_dr = 0;
-        sum_dt = 0.0f;
-        for (size_t i = 0u; i < hist_count_; ++i) {
-            sum_dl += hist_dl_[i];
-            sum_dr += hist_dr_[i];
-            sum_dt += hist_dt_s_[i];
-        }
+    // The newest min(window, filled) steps; hist_idx_ is the next slot to write.
+    int64_t sum_dl = 0;
+    int64_t sum_dr = 0;
+    float sum_dt = 0.0f;
+    const size_t n = (speed_window_ < hist_count_) ? speed_window_ : hist_count_;
+    for (size_t k = 1u; k <= n; ++k) {
+        const size_t i = (hist_idx_ + k_speed_avg_window - k) % k_speed_avg_window;
+        sum_dl += hist_dl_[i];
+        sum_dr += hist_dr_[i];
+        sum_dt += hist_dt_s_[i];
     }
 
     const float circ_m = 3.14159265358979323846f * wheel_diameter_m_;

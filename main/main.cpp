@@ -1,14 +1,12 @@
-// L2 step 4a-2: motor identification bench (open-loop voltage steps), after P. Harrison's feedforward method.
-// Measures per wheel: steady speed vs volts (-> Km and bias) and the first-order time constant Tm.
-// ROBOT ON THE FLOOR with ~1 m of clear straight space (or wheels off the ground for the unloaded numbers).
+// L2 step 4b: closed-loop wheel speed bench: wheel_pi (feedforward + PI) on each wheel following a trapezoid profile.
+// Feedforward and gains come from the motor ID bench (tuning.h, 5 Dec). ROBOT ON THE FLOOR, ~0.6 m clear front and back.
 // Touch task button 2 (B7) to start (again after "done" to repeat). ABORT (GPIO0) stops everything.
 //
-// Sequence: for each test voltage V: +V for 1 s (forward), brake 1.2 s, -V for 1 s (back), brake 1.2 s.
-// Both wheels get the same voltage, open loop: no controller, no deadband boost, no slew limit, so the
-// motors see a clean voltage step. Forward and back runs keep the robot near where it started.
+// Sequence: 5 controller configs (k_configs: H1 F1 F2 L1 F1f), each one move forward then the same move back.
+// Step 4b-2: wheel_pi position term from encoder counts, fixed encoder speed window, reverse only past 0.8 V. A move = profile (both wheels same target speed) -> 0.5 s settle (target 0, coast) -> 0.8 s rest.
 //
-// CTRL (core 1, 5 ms): encoders -> sequencer -> motor_driver -> PWM; one motor_id record per tick
-//   (raw counts) for tools/motor_fit.py, and a one-line summary per run (steady speed, 63 % rise time).
+// CTRL (core 1, 5 ms): encoders -> profile -> wheel_pi x2 -> motor_driver -> PWM; one wheel_loop record per tick
+//   for tools/wheel_loop_plot.py, and a one-line summary per move (speed rms error, end and settle position error).
 // SENSOR_IO (core 0): sole I2C owner: dir_request -> port B -> dir_applied, STBY, touch button 2 on B7 (start).
 // TELEM (core 0): WiFi frames to tools/telem_rx.py (debug build) + summaries and text on the UART.
 
@@ -43,6 +41,7 @@
 #include "types.h"
 #include "udp_link.h"
 #include "units.h"
+#include "wheel_pi.h"
 
 namespace {
 
@@ -54,7 +53,7 @@ namespace core = perabot::core;
 namespace hal = perabot::hal;
 namespace drivers = perabot::drivers;
 
-constexpr const char* k_tag = "l2_motor_id";
+constexpr const char* k_tag = "l2_wheel_loop";
 constexpr uint32_t k_ctrl_period_ms = 5u;
 constexpr uint32_t k_io_wait_ms = 5u;              // SENSOR_IO also wakes on its own every 5 ms
 constexpr uint64_t k_ctrl_late_us = 6000ull;
@@ -71,28 +70,75 @@ constexpr const char* k_password = "";
 #endif
 
 // ---------------------------------------------------------------- test sequence
-// Volts at the motor (duty = volts / motor_rail_volts). Above ~4 V the wheels may slip at the start
-// (Harrison); motor_fit.py fits Km/bias on all and Tm on the lower ones by default.
-constexpr float k_test_volts[] = {1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 3.5f, 4.0f, 5.0f};
-constexpr uint32_t k_level_count = sizeof(k_test_volts) / sizeof(k_test_volts[0]);
-constexpr uint32_t k_run_count = 2u * k_level_count;   // each level forward, then back
-constexpr uint64_t k_run_us = 1000000ull;              // >= 5 time constants if Tm <= 0.2 s
-constexpr uint64_t k_rest_us = 1200000ull;             // brake to standstill before the next step
-constexpr float k_step_slew_duty_per_s = 1000.0f;      // effectively no slew limit: a clean step
-constexpr size_t k_max_samples = 240u;                 // 1 s at 5 ms plus margin
-constexpr size_t k_steady_samples = 60u;               // last 0.3 s of a run = steady state
-constexpr size_t k_diff_half = 2u;                     // speed by central difference over +-2 ticks (20 ms)
+// Each config drives one move forward, then the same move back, so the robot ends near where it started.
+// Trapezoid profile: accelerate at accel_mps2 to speed_mps, cruise, brake at accel_mps2, stop at dist_m.
+struct bench_config {
+    const char* name;      // short: fits the 48-byte summary line
+    float kp_scale;        // x tuning::wheel_pi_kp (speed error)
+    float ki_scale;        // x tuning::wheel_pi_ki (position error)
+    uint32_t speed_window; // encoders_driver speed window, ticks
+    float speed_mps;
+    float accel_mps2;
+    float dist_m;
+};
+// Step 4b-2 (plan B): position term from encoder counts, fixed speed window, reverse only past 0.8 V.
+// Scales are of tuning.h (kp 14.5, ki 2268 since 4b-2), so this reproduces the 5 Dec run (log 20261205_090731).
+// PASSED: L1 chosen (end error <= 0.3 mm, 0.27 V jitter, no reversals); F2 oscillated (2-tick speed lag).
+constexpr bench_config k_configs[] = {
+    {"H1", 2.0f, 0.5f, 1u, 0.30f, 1.0f, 0.40f},    // kp 29, ki 1134 (passed on 4b-1)
+    {"F1", 4.0f, 1.0f, 1u, 0.30f, 1.0f, 0.40f},    // kp 58, ki 2268: Harrison's formula, 1-tick speed
+    {"F2", 4.0f, 1.0f, 2u, 0.30f, 1.0f, 0.40f},    // kp 58, 2-tick speed
+    {"L1", 1.0f, 1.0f, 1u, 0.30f, 1.0f, 0.40f},    // kp 14.5, ki 2268: the tuning.h defaults
+    {"F1f", 4.0f, 1.0f, 1u, 0.40f, 1.5f, 0.50f},   // kp 58, faster move
+};
+constexpr uint32_t k_config_count = sizeof(k_configs) / sizeof(k_configs[0]);
+constexpr uint32_t k_move_count = 2u * k_config_count;
+constexpr uint64_t k_settle_us = 500000ull;   // target 0 (coast) after the profile: how far does it roll?
+constexpr uint64_t k_rest_us = 800000ull;     // still, before the next move
+constexpr uint64_t k_first_rest_us = 1000000ull;
+constexpr float k_no_slew_duty_per_s = 1000.0f;  // wheel_pi owns the voltage; no extra filter in the driver
 
-enum class id_phase : uint8_t { waiting = 0, run = 1, rest = 2, done = 3, halted = 4 };
+enum class bench_phase : uint8_t { waiting = 0, move = 1, settle = 2, rest = 3, done = 4, halted = 5 };
 
-float run_volts(uint32_t run_idx) {
-    const float v = k_test_volts[run_idx / 2u];
-    return (run_idx % 2u == 0u) ? v : -v;
+struct profile_point {
+    float speed_mps;   // >= 0
+    float pos_m;       // >= 0
+    bool finished;
+};
+
+// Trapezoid (or triangle if dist is too short to reach speed) at time t since the move started.
+profile_point profile_at(const bench_config& c, float t_s) {
+    float v_peak = c.speed_mps;
+    float t_acc = v_peak / c.accel_mps2;
+    float d_acc = 0.5f * c.accel_mps2 * t_acc * t_acc;
+    if (2.0f * d_acc > c.dist_m) {
+        v_peak = std::sqrt(c.accel_mps2 * c.dist_m);
+        t_acc = v_peak / c.accel_mps2;
+        d_acc = 0.5f * c.dist_m;
+    }
+    const float t_cruise = (c.dist_m - 2.0f * d_acc) / v_peak;
+    const float t_end = 2.0f * t_acc + t_cruise;
+    if (t_s <= 0.0f) return {0.0f, 0.0f, false};
+    if (t_s < t_acc) return {c.accel_mps2 * t_s, 0.5f * c.accel_mps2 * t_s * t_s, false};
+    if (t_s < t_acc + t_cruise) return {v_peak, d_acc + v_peak * (t_s - t_acc), false};
+    if (t_s < t_end) {
+        const float tr = t_end - t_s;
+        return {c.accel_mps2 * tr, c.dist_m - 0.5f * c.accel_mps2 * tr * tr, false};
+    }
+    return {0.0f, c.dist_m, true};
 }
 
-// Placeholder speed for motor_driver: only its sign and non-zero-ness matter (direction + "drive").
-float nominal_speed(float volts) {
-    return (volts > 0.0f) ? 0.1f : (volts < 0.0f) ? -0.1f : 0.0f;
+perabot::control::wheel_pi_gains gains_for(const bench_config& c) {
+    perabot::control::wheel_pi_gains g{};
+    g.kp = tuning::wheel_pi_kp * c.kp_scale;
+    g.ki = tuning::wheel_pi_ki * c.ki_scale;
+    g.ks_v = tuning::wheel_ff_ks;
+    g.kv_v_per_mps = tuning::wheel_ff_kv;
+    g.ka_v_per_mps2 = tuning::wheel_ff_ka;
+    g.max_volts = tuning::motor_rail_volts;   // no cap below the rail (profiles stay under ~6 V anyway)
+    g.max_integrator_volts = tuning::wheel_pi_max_integrator_volts;
+    g.reverse_freeze_s = tuning::wheel_pi_reverse_freeze_s;
+    return g;
 }
 
 // ---------------------------------------------------------------- shared state
@@ -111,6 +157,8 @@ hal::EspPcntCounter s_pcnt_right;
 drivers::expander_driver s_expander;
 drivers::motor_driver s_motors;
 drivers::encoders_driver s_encoders;
+perabot::control::wheel_pi s_pi_left;
+perabot::control::wheel_pi s_pi_right;
 
 core::mailbox<core::dir_request> s_dir_req;
 core::mailbox<core::dir_applied> s_dir_applied;
@@ -174,61 +222,25 @@ void push_health(core::telem_channel& ch, uint64_t now_us, const core::health_re
     (void)ch.push(now_us, core::telem_record_type::device_health, &h, sizeof(h));
 }
 
-// ---------------------------------------------------------------- per-run quick summary (UART check, no PC needed)
-// The real fit is tools/motor_fit.py on the motor_id records; this only shows the numbers are sane.
-struct run_log {
-    uint32_t t_us[k_max_samples];
-    int32_t count_l[k_max_samples];
-    int32_t count_r[k_max_samples];
-    size_t n = 0u;
-    int32_t step_l = -1;   // first sample with the left wheel's duty applied (after the direction handshake)
-    int32_t step_r = -1;
-
-    void reset() {
-        n = 0u;
-        step_l = -1;
-        step_r = -1;
-    }
-
-    void add(uint32_t t, int32_t cl, int32_t cr, bool driving_l, bool driving_r) {
-        if (n >= k_max_samples) return;
-        if (driving_l && step_l < 0) step_l = static_cast<int32_t>(n);
-        if (driving_r && step_r < 0) step_r = static_cast<int32_t>(n);
-        t_us[n] = t;
-        count_l[n] = cl;
-        count_r[n] = cr;
-        ++n;
-    }
-};
-
-run_log s_run;  // CTRL only
-
 constexpr float k_m_per_count_l = core::k_pi * geometry::wheel_diameter_m / geometry::encoder_cpr_left;
 constexpr float k_m_per_count_r = core::k_pi * geometry::wheel_diameter_m / geometry::encoder_cpr_right;
 
-// Steady speed (mm/s, last 0.3 s) and 63 % rise time (ms from the applied step) of one wheel.
-void wheel_summary(const int32_t* counts, int32_t step, float m_per_count, int32_t& v_mm_s, int32_t& t63_ms) {
-    v_mm_s = 0;
-    t63_ms = -1;
-    const size_t n = s_run.n;
-    if (n < k_steady_samples + 2u || step < 0) return;
-    const size_t a = n - 1u - k_steady_samples;
-    const size_t b = n - 1u;
-    const float dt_s = static_cast<float>(s_run.t_us[b] - s_run.t_us[a]) * 1e-6f;
-    if (dt_s <= 0.0f) return;
-    const float v_ss = static_cast<float>(counts[b] - counts[a]) * m_per_count / dt_s;
-    v_mm_s = static_cast<int32_t>(std::lround(v_ss * 1000.0f));
-    if (std::fabs(v_ss) < 0.01f) return;  // did not move: below the stiction voltage
-    for (size_t i = static_cast<size_t>(step) + k_diff_half; i + k_diff_half < n; ++i) {
-        const float span_s = static_cast<float>(s_run.t_us[i + k_diff_half] - s_run.t_us[i - k_diff_half]) * 1e-6f;
-        if (span_s <= 0.0f) continue;
-        const float v = static_cast<float>(counts[i + k_diff_half] - counts[i - k_diff_half]) * m_per_count / span_s;
-        if (v / v_ss >= 0.632f) {
-            t63_ms = static_cast<int32_t>((s_run.t_us[i] - s_run.t_us[static_cast<size_t>(step)]) / 1000u);
-            return;
-        }
-    }
-}
+// ---------------------------------------------------------------- per-move quick summary (UART check, no PC needed)
+// The full analysis is tools/wheel_loop_plot.py on the wheel_loop records.
+struct move_stats {
+    float sq_err_l = 0.0f;     // speed error^2 sum while the profile runs
+    float sq_err_r = 0.0f;
+    uint32_t n = 0u;
+    float end_err_l_m = 0.0f;  // wheel distance - profile distance when the profile ends
+    float end_err_r_m = 0.0f;
+    uint32_t dir_flips = 0u;   // direction handshakes during the move (reverse braking)
+
+    void reset() { *this = move_stats{}; }
+};
+
+move_stats s_stats;  // CTRL only
+
+int32_t mm(float m) { return static_cast<int32_t>(std::lround(m * 1000.0f)); }
 
 // ---------------------------------------------------------------- CTRL (core 1)
 void ctrl_task(void*) {
@@ -238,12 +250,17 @@ void ctrl_task(void*) {
     win.window_start_us = prev_us;
     uint32_t tick = 0u;
 
-    id_phase ph = id_phase::waiting;
-    uint32_t run_idx = 0u;        // index of the current or next run
+    bench_phase ph = bench_phase::waiting;
+    uint32_t move_idx = 0u;       // index of the current or next move
     uint64_t phase_start_us = 0ull;
+    uint64_t rest_us = k_rest_us;
+    uint64_t move_start_us = 0ull;
+    int32_t start_count_l = 0;
+    int32_t start_count_r = 0;
+    bool was_pending = false;
 
     auto halt = [&](uint64_t now_us, const char* why) {
-        ph = id_phase::halted;
+        ph = bench_phase::halted;
         s_motors.safe();
         s_stby_want.store(false);
         (void)s_ch_ctrl.push_text(now_us, why);
@@ -259,101 +276,154 @@ void ctrl_task(void*) {
 
         const core::wheel_sample ws = s_encoders.step(now_us);
 
-        if (ph != id_phase::halted && gpio_get_level(static_cast<gpio_num_t>(pins::abort_btn_gpio)) == 0) {
+        if (ph != bench_phase::halted && gpio_get_level(static_cast<gpio_num_t>(pins::abort_btn_gpio)) == 0) {
             halt(now_us, "ABORT button: motors off, STBY low");
         }
 
         // ---- sequencer
-        if ((ph == id_phase::waiting || ph == id_phase::done) && s_start_request.exchange(false)) {
-            ph = id_phase::rest;  // a rest first: STBY settles, the robot is still
-            run_idx = 0u;
+        if ((ph == bench_phase::waiting || ph == bench_phase::done) && s_start_request.exchange(false)) {
+            ph = bench_phase::rest;
+            move_idx = 0u;
             phase_start_us = now_us;
+            rest_us = k_first_rest_us;  // STBY settles, the robot is still
             s_stby_want.store(true);
             xTaskNotifyGive(s_sensor_io_handle);
-            (void)s_ch_ctrl.push_text(now_us, "START: 16 voltage steps, stand clear");
+            (void)s_ch_ctrl.push_text(now_us, "START: 10 moves fwd/back, stand clear");
         }
-        if (ph == id_phase::rest && now_us - phase_start_us >= k_rest_us) {
-            if (run_idx < k_run_count) {
-                ph = id_phase::run;
+        if (ph == bench_phase::rest && now_us - phase_start_us >= rest_us) {
+            rest_us = k_rest_us;
+            if (move_idx < k_move_count) {
+                const bench_config& c = k_configs[move_idx / 2u];
+                s_encoders.set_speed_window(c.speed_window);
+                s_pi_left.set_gains(gains_for(c));
+                s_pi_right.set_gains(gains_for(c));
+                s_pi_left.reset();
+                s_pi_right.reset();
+                s_stats.reset();
+                ph = bench_phase::move;
                 phase_start_us = now_us;
-                s_run.reset();
+                move_start_us = now_us;
+                start_count_l = ws.left_count;
+                start_count_r = ws.right_count;
+                char line[core::k_telem_text_max];
+                std::snprintf(line, sizeof(line), "m%" PRIu32 " %s %s %d mm/s %d mm/s2 %d mm", move_idx + 1u, c.name,
+                              (move_idx % 2u == 0u) ? "fwd" : "back", static_cast<int>(mm(c.speed_mps)),
+                              static_cast<int>(mm(c.accel_mps2)), static_cast<int>(mm(c.dist_m)));
+                (void)s_ch_ctrl.push_text(now_us, line);
             } else {
-                ph = id_phase::done;
+                ph = bench_phase::done;
                 s_stby_want.store(false);
                 xTaskNotifyGive(s_sensor_io_handle);
                 (void)s_ch_ctrl.push_text(now_us, "DONE: button 2 repeats, ABORT stops");
             }
         }
 
-        const float volts = (ph == id_phase::run) ? run_volts(run_idx) : 0.0f;
+        // ---- profile (signed: odd moves drive back)
+        const bench_config& cfg = k_configs[(move_idx < k_move_count ? move_idx : k_move_count - 1u) / 2u];
+        const float sign = (move_idx % 2u == 0u) ? 1.0f : -1.0f;
+        const float t_move_s = static_cast<float>(now_us - move_start_us) * 1e-6f;
+        float target_mps = 0.0f;
+        float target_pos_m = 0.0f;
+        if (ph == bench_phase::move || ph == bench_phase::settle) {
+            const profile_point p = profile_at(cfg, t_move_s);
+            target_pos_m = sign * p.pos_m;
+            if (ph == bench_phase::move) target_mps = sign * p.speed_mps;
+            if (ph == bench_phase::move && p.finished) {
+                ph = bench_phase::settle;
+                phase_start_us = now_us;
+            }
+        }
+        const float pos_l_m = static_cast<float>(ws.left_count - start_count_l) * k_m_per_count_l;
+        const float pos_r_m = static_cast<float>(ws.right_count - start_count_r) * k_m_per_count_r;
 
-        // ---- motors (open loop)
+        // ---- wheel loops: only while the profile runs; settle and rest coast with a clean controller
+        float volts_l = 0.0f;
+        float volts_r = 0.0f;
+        if (ph == bench_phase::move) {
+            volts_l = s_pi_left.step(target_mps, ws.left_speed_mps, pos_l_m, dt_s);
+            volts_r = s_pi_right.step(target_mps, ws.right_speed_mps, pos_r_m, dt_s);
+            const float el = target_mps - ws.left_speed_mps;
+            const float er = target_mps - ws.right_speed_mps;
+            s_stats.sq_err_l += el * el;
+            s_stats.sq_err_r += er * er;
+            ++s_stats.n;
+        } else {
+            s_pi_left.reset();
+            s_pi_right.reset();
+        }
+
+        // ---- motors
         drivers::motor_step_output out{};
-        if (ph != id_phase::halted) {
+        if (ph != bench_phase::halted) {
             core::wheel_target target{};
             target.issue_time_us = now_us;
-            target.left_speed_mps = nominal_speed(volts);
-            target.right_speed_mps = nominal_speed(volts);
-            out = s_motors.apply_wheel_targets(target, volts, volts, dt_s, now_us, false, false);
-            if (out.dir_pending_left || out.dir_pending_right) {
+            target.left_speed_mps = target_mps;
+            target.right_speed_mps = target_mps;
+            out = s_motors.apply_wheel_targets(target, volts_l, volts_r, dt_s, now_us, s_pi_left.is_frozen(),
+                                               s_pi_right.is_frozen());
+            const bool pending = out.dir_pending_left || out.dir_pending_right;
+            if (pending) {
                 xTaskNotifyGive(s_sensor_io_handle);
+                if (!was_pending && ph == bench_phase::move && t_move_s > 0.05f) ++s_stats.dir_flips;
             }
+            was_pending = pending;
             s_motors.step(now_us);
             if (out.dir_timeout_fault || s_motors.health().state == core::health_state::health_failed) {
                 halt(now_us, "FAULT: direction handshake timed out (>20 ms)");
             }
         }
 
-        const uint32_t t_run_us = (ph == id_phase::run || ph == id_phase::rest)
-                                      ? static_cast<uint32_t>(now_us - phase_start_us)
-                                      : 0u;
-        if (ph == id_phase::run) {
-            s_run.add(t_run_us, ws.left_count, ws.right_count, out.left_duty01 > 0.0f, out.right_duty01 > 0.0f);
-        }
-
         // ---- one record per tick while the sequence runs
-        if (ph == id_phase::run || ph == id_phase::rest) {
-            core::telem_motor_id_sample m{};
-            m.run = (ph == id_phase::run) ? run_idx + 1u : run_idx;  // a rest belongs to the run before it
-            m.t_run_us = t_run_us;
-            m.count_left = ws.left_count;
-            m.count_right = ws.right_count;
-            m.volts_left = volts;
-            m.volts_right = volts;
-            m.duty_left = out.left_duty01 * (s_motors.applied_left_dir() == core::dir_state::dir_rev ? -1.0f : 1.0f);
-            m.duty_right = out.right_duty01 * (s_motors.applied_right_dir() == core::dir_state::dir_rev ? -1.0f : 1.0f);
-            m.speed_left_mps = ws.left_speed_mps;
-            m.speed_right_mps = ws.right_speed_mps;
-            m.phase = static_cast<uint8_t>(ph);
-            m.flags = static_cast<uint8_t>((out.dir_pending_left ? 1u : 0u) | (out.dir_pending_right ? 2u : 0u));
-            (void)s_ch_ctrl.push(now_us, core::telem_record_type::motor_id_sample, &m, sizeof(m));
+        if (ph == bench_phase::move || ph == bench_phase::settle || ph == bench_phase::rest) {
+            core::telem_wheel_loop_sample w{};
+            w.move = static_cast<uint16_t>(ph == bench_phase::rest ? move_idx : move_idx + 1u);
+            w.phase = static_cast<uint8_t>(ph);
+            w.config = static_cast<uint8_t>(move_idx / 2u);
+            w.t_move_us = static_cast<uint32_t>(now_us - move_start_us);
+            w.target_mps = target_mps;
+            w.target_pos_m = target_pos_m;
+            w.pos_left_m = pos_l_m;
+            w.pos_right_m = pos_r_m;
+            w.speed_left_mps = ws.left_speed_mps;
+            w.speed_right_mps = ws.right_speed_mps;
+            w.volts_left = volts_l;
+            w.volts_right = volts_r;
+            w.integ_left_v = s_pi_left.integrator_volts();
+            w.integ_right_v = s_pi_right.integrator_volts();
+            (void)s_ch_ctrl.push(now_us, core::telem_record_type::wheel_loop_sample, &w, sizeof(w));
         }
 
-        // ---- end of a run: summary line, then rest
-        if (ph == id_phase::run && now_us - phase_start_us >= k_run_us) {
-            int32_t vl = 0, tl = -1, vr = 0, tr = -1;
-            wheel_summary(s_run.count_l, s_run.step_l, k_m_per_count_l, vl, tl);
-            wheel_summary(s_run.count_r, s_run.step_r, k_m_per_count_r, vr, tr);
-            const int32_t v10 = static_cast<int32_t>(std::lround(volts * 10.0f));
+        // ---- profile just ended: remember the position error at that moment
+        if (ph == bench_phase::settle && phase_start_us == now_us) {
+            s_stats.end_err_l_m = pos_l_m - target_pos_m;
+            s_stats.end_err_r_m = pos_r_m - target_pos_m;
+        }
+
+        // ---- end of settle: summary line, then rest
+        if (ph == bench_phase::settle && now_us - phase_start_us >= k_settle_us) {
+            const float n = static_cast<float>(s_stats.n > 0u ? s_stats.n : 1u);
             char line[core::k_telem_text_max];
-            std::snprintf(line, sizeof(line), "r%02" PRIu32 " %c%" PRId32 ".%" PRId32 "V L%+5" PRId32 " %3" PRId32
-                          "ms R%+5" PRId32 " %3" PRId32 "ms",
-                          run_idx + 1u, v10 < 0 ? '-' : '+', std::abs(v10) / 10, std::abs(v10) % 10, vl, tl, vr, tr);
+            std::snprintf(line, sizeof(line), "m%" PRIu32 " rms %d/%d end %+d/%+d set %+d/%+d d%" PRIu32,
+                          move_idx + 1u, static_cast<int>(mm(std::sqrt(s_stats.sq_err_l / n))),
+                          static_cast<int>(mm(std::sqrt(s_stats.sq_err_r / n))),
+                          static_cast<int>(mm(s_stats.end_err_l_m)), static_cast<int>(mm(s_stats.end_err_r_m)),
+                          static_cast<int>(mm(pos_l_m - target_pos_m)), static_cast<int>(mm(pos_r_m - target_pos_m)),
+                          s_stats.dir_flips);
             (void)s_ch_ctrl.push_text(now_us, line);
-            ph = id_phase::rest;
+            ph = bench_phase::rest;
             phase_start_us = now_us;
-            ++run_idx;
+            ++move_idx;
         }
 
-        // ---- live plot in telem_rx.py (wheel speeds and duty at 100 Hz)
+        // ---- live plot in telem_rx.py (100 Hz)
         if (++tick % tuning::telem_ctrl_decimation == 0u) {
             core::telem_ctrl_snapshot s{};
+            s.target_left_mps = target_mps;
+            s.target_right_mps = target_mps;
             s.meas_left_mps = ws.left_speed_mps;
             s.meas_right_mps = ws.right_speed_mps;
             s.duty_left = out.left_duty01;
             s.duty_right = out.right_duty01;
-            s.target_left_mps = volts / tuning::motor_rail_volts;   // commanded duty (open loop)
-            s.target_right_mps = volts / tuning::motor_rail_volts;
             s.exec_us = static_cast<uint32_t>(s_clock.now_us() - now_us);
             s.period_us = static_cast<uint32_t>(period_us);
             s.mode = static_cast<uint8_t>(ph);
@@ -579,8 +649,9 @@ bool init_hardware() {
     const bool enc_ok = pcnt_ok && s_encoders.init(&s_pcnt_left, &s_pcnt_right, nullptr);
     if (motors_ok) {
         s_motors.set_rail_voltage(tuning::motor_rail_volts);
-        s_motors.set_slew_limit(k_step_slew_duty_per_s);  // clean voltage steps
-        s_motors.set_deadband(0.0f, 0.0f);                // exact volts, even below stiction
+        s_motors.set_slew_limit(k_no_slew_duty_per_s);  // wheel_pi output goes straight to the motor
+        s_motors.set_deadband(0.0f, 0.0f);              // stiction is in wheel_pi's ks feedforward
+        s_motors.set_reverse_threshold(tuning::motor_reverse_volts);
     }
 
     ESP_LOGI(k_tag, "init: abort=%d i2c=%d expander=%d pwm=%d pcnt=%d motors=%d encoders=%d", abort_ok, i2c_ok,
@@ -609,13 +680,14 @@ extern "C" void app_main(void) {
 #if defined(CONFIG_PERABOT_TELEM_WIFI)
         ESP_LOGE(k_tag, "WiFi init failed (empty SSID in sdkconfig.wifi?). UART summaries only.");
 #else
-        ESP_LOGI(k_tag, "competition build: radio not built in. UART summaries only (no motor_fit.py data).");
+        ESP_LOGI(k_tag, "competition build: radio not built in. UART summaries only (no wheel_loop_plot.py data).");
 #endif
     }
-    ESP_LOGI(k_tag, "Motor ID bench: %u steps %.1f..%.1f V at a %.1f V rail. Touch task button 2 (B7) to start.",
-             static_cast<unsigned>(k_run_count), static_cast<double>(k_test_volts[0]),
-             static_cast<double>(k_test_volts[k_level_count - 1u]), static_cast<double>(tuning::motor_rail_volts));
-    ESP_LOGI(k_tag, "Summary per run: rNN +V.VV  L <steady mm/s> <63%% rise ms>  R ...   (-1 ms = did not move)");
+    ESP_LOGI(k_tag, "Wheel loop bench: %u moves. ff ks %.2f kv %.2f ka %.2f, PI kp %.1f ki %.0f. Touch B7 to start.",
+             static_cast<unsigned>(k_move_count), static_cast<double>(tuning::wheel_ff_ks),
+             static_cast<double>(tuning::wheel_ff_kv), static_cast<double>(tuning::wheel_ff_ka),
+             static_cast<double>(tuning::wheel_pi_kp), static_cast<double>(tuning::wheel_pi_ki));
+    ESP_LOGI(k_tag, "Summary per move: mN rms L/R mm/s  end L/R mm (profile end)  set L/R mm (after 0.5 s)  dN dir flips");
 
     // SENSOR_IO first so its handle exists before CTRL can notify it.
     (void)xTaskCreatePinnedToCore(sensor_io_task, "SENSOR_IO", timing::stack_bytes_sensor_io, nullptr,

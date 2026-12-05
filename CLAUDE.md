@@ -31,22 +31,25 @@ The design source is the "PeraBots Robot Software Architecture" doc plus arch.md
 - Motor direction goes through the MCP23017 (port B) with a `dir_request`→`dir_applied` handshake (20 ms timeout). Fast stop is both PWMs low, with no I2C needed.
 - Every pin/geometry/tuning/timing value lives only in `components/config/include/*.h`.
 
-## Repo map (status as of 3 Dec 2026)
+## Repo map (status as of 5 Dec 2026)
 ```
-CMakeLists.txt        EXTRA_COMPONENT_DIRS: config core perabot_hal drivers perception
-                      (estimation control planning mission system are commented out)
-main/main.cpp         the CURRENT bench under test (now: L2 Trial 1 real-time bench step 3 = all Trial 1 tasks: CTRL, SENSOR_IO, IMU, LIDAR,
-                      fake PERCEPT/MISSION, TELEM with CPU % per task; step 2 = step 1 + 5 sonars in SENSOR_IO,
-                      one ping at a time >= 49 ms apart (~50 ms slots) F,L,R,F,FL,FR, max range 0.30 m). Workflow: develop a bench in
+CMakeLists.txt        EXTRA_COMPONENT_DIRS: config core perabot_hal drivers perception control
+                      (estimation planning mission system are commented out)
+main/main.cpp         the CURRENT bench under test (now: L2 step 4b closed-loop wheel bench, PASSED 5 Dec, saved as
+                      apps/l2_wheel_loop; next is 4c straight line + turns). Workflow: develop a bench in
                       main/, once it passes copy it to apps/<name>/main/main.cpp.
 apps/<name>/          standalone IDF projects using ../../components + root sdkconfig.defaults:
                       l0_boot_expander, l1_imu_bench, l1_lidar_bench, l1_motors_encoders (PASSED 3 Dec;
                       l1_telem_bench (WiFi telemetry, PASSED 3 Dec: CTRL late 0, ~0.2% frame loss);
                       l2_t1_io_motors (step 1, PASSED 4 Dec: dir handshake ~1 ms, CTRL late 0 with WiFi);
                       l2_t1_io_sonars (step 2, PASSED 4 Dec: 5 sonars, 0.30 m, ~50 ms ping gap);
+                      l2_t1_realtime (step 3, PASSED 4 Dec); l2_motor_id (step 4a-2, PASSED 5 Dec:
+                      Km 0.120 m/s/V, bias 0.78 V, Tm 118 ms -> tuning.h wheel_ff_* / wheel_pi_*);
+                      l2_wheel_loop (step 4b, PASSED 5 Dec: kp 14.5 ki 2268, end error <= 0.3 mm, record type 9);
                       ultrasonic bench was never committed)
 tools/lidar_radar.py  live LiDAR radar plot for l1_lidar_bench radar mode
 tools/telem_rx.py     WiFi telemetry viewer/logger (beacon discovery, live plot, CSVs in telem_logs/)
+tools/motor_fit.py    fits Km/bias/Tm from motor_id.csv; tools/wheel_loop_plot.py analyses wheel_loop.csv
 tools/debug.ps1       debug (WiFi) build/flash/monitor wrapper; refuses to flash if WiFi is not in the build
 components/
   config/include/     pins.h geometry.h tuning.h timing.h        (header-only)
@@ -92,4 +95,9 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
 - Partition table: `partitions.csv` (CUSTOM, set in sdkconfig.defaults + sdkconfig since 3 Dec; before that IDF's 1 MB single-app+coredump table was used). 3 MB factory app.
 - Sonar echo width (4 Dec): `EspCaptureTimer::on_hw_edge` (IRAM) uses the MCPWM hardware-latched `cap_value` ticks at the driver-reported resolution (S3 capture timer runs at APB 80 MHz, the 1 MHz request is ignored), Q32 conversion, spinlock-guarded vs SENSOR_IO. Before, it used ISR time (WiFi latency = cm errors) and read 64-bit fields unlocked. QTR edge-IRQ path (`inject_test_fall`) is still unlocked/non-IRAM: fix when the line driver is written.
 - Task buttons (5 Dec): 2 capacitive touch modules on MCP23017 **B6/B7** (not push buttons on B0/B1). `pins.h` `mcp_btn_task1/2_bit` + `mcp_btn_active_high` (assumed TTP223 default HIGH = touched, check on the bench). Old benches in `apps/` still assume active-low.
+- Wheel control (5 Dec, step 4b): `wheel_pi::step(target, meas_speed, meas_pos_m, dt)`: the "integral" is now the
+  position error vs encoder distance (Harrison), not integrated speed. `encoders_driver` speed uses a fixed window
+  (`tuning::encoder_speed_window_ticks` = 1; the old 4-tick-below-20-counts rule made full gains oscillate).
+  `motor_driver` reverses a wheel only for > `tuning::motor_reverse_volts` (0.8 V) opposite, or a target the other
+  way; smaller opposite commands give 0 V (fewer I2C dir handshakes than the arch doc's plain sign rule).
 - Bench tasks use `vTaskDelay`-style loops, not the GPTimer + notify the arch specifies (fine for benches; `system/` must use GPTimer).

@@ -11,8 +11,7 @@ namespace perabot::drivers {
 
 class encoders_driver {
 public:
-    static constexpr size_t k_speed_avg_window = 4u;
-    static constexpr int64_t k_low_count_threshold = 20;
+    static constexpr size_t k_speed_avg_window = 4u;   // most ticks a speed can average over
 
     bool init(pulse_counter* left_pcnt,
               pulse_counter* right_pcnt,
@@ -24,6 +23,9 @@ public:
                       float counts_per_rev_r) noexcept;
     // +1 or -1 per wheel so counts rise when that wheel drives the robot forward.
     void set_count_signs(int8_t sign_l, int8_t sign_r) noexcept;
+    // Speed = counts over the last n steps (1..k_speed_avg_window), fixed so the delay never depends on speed.
+    void set_speed_window(size_t n) noexcept;
+    size_t speed_window() const noexcept { return speed_window_; }
 
     core::wheel_sample step(uint64_t now_us) noexcept;
     core::wheel_sample latest() const noexcept { return latest_; }
@@ -52,6 +54,7 @@ private:
     float hist_dt_s_[k_speed_avg_window]{0.0f, 0.0f, 0.0f, 0.0f};
     size_t hist_count_{0u};
     size_t hist_idx_{0u};
+    size_t speed_window_{1u};
 
     uint32_t seq_{0u};
     core::wheel_sample latest_{};

@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "encoders.h"
+#include "tuning.h"
 #include "geometry.h"
 #include "expander.h"
 #include "imu.h"
@@ -170,6 +171,98 @@ void test_expander_and_motor_handshake() {
     assert(ramped.left_duty01 > 0.4f);
 }
 
+// Step 4b: small opposite volts must not reverse a wheel (no I2C handshake, no dead tick); big ones and a
+// target the other way must. Encoder speed uses a fixed window of the newest steps.
+void test_motor_reverse_threshold_and_encoder_window() {
+    FakeRegBus bus;
+    perabot::drivers::expander_driver exp;
+    assert(exp.init(&bus, 0x20u));
+    FakePwm pwm_l;
+    FakePwm pwm_r;
+    perabot::core::mailbox<perabot::core::dir_request> req_box;
+    perabot::core::mailbox<perabot::core::dir_applied> app_box;
+    perabot::drivers::motor_driver motors;
+    assert(motors.init(&pwm_l, &pwm_r, &req_box, &app_box));
+    motors.set_rail_voltage(8.0f);
+    motors.set_slew_limit(1000.0f);
+    motors.set_reverse_threshold(0.8f);
+
+    uint64_t t_us = 10000ULL;
+    auto run = [&](float speed, float volts) {
+        perabot::core::wheel_target tgt{};
+        tgt.left_speed_mps = speed;
+        tgt.right_speed_mps = speed;
+        auto out = motors.apply_wheel_targets(tgt, volts, volts, 0.005f, t_us, false, false);
+        perabot::core::dir_request req{};
+        if (req_box.read(req)) {  // SENSOR_IO's part of the handshake, done at once
+            perabot::core::dir_applied app{};
+            assert(exp.apply_direction(req, app, t_us + 500ULL));
+            app_box.write(app);
+        }
+        t_us += 5000ULL;
+        return out;
+    };
+
+    (void)run(0.3f, 3.0f);                       // coast -> forward request
+    auto out = run(0.3f, 3.0f);
+    assert(motors.applied_left_dir() == perabot::core::dir_state::dir_fwd);
+    assert(std::fabs(out.left_duty01 - 3.0f / 8.0f) < 1e-4f);
+
+    out = run(0.3f, -0.5f);                      // small opposite push: stay forward, 0 V
+    assert(!out.dir_pending_left);
+    assert(out.left_duty01 < 1e-6f);
+    assert(motors.applied_left_dir() == perabot::core::dir_state::dir_fwd);
+    out = run(0.3f, 2.0f);                       // and back to driving with no handshake
+    assert(!out.dir_pending_left);
+    assert(std::fabs(out.left_duty01 - 2.0f / 8.0f) < 1e-4f);
+
+    out = run(0.3f, -1.5f);                      // strong opposite push: reverse (active braking)
+    assert(out.dir_pending_left);
+    assert(out.left_duty01 < 1e-6f);
+    out = run(0.3f, -1.5f);
+    assert(motors.applied_left_dir() == perabot::core::dir_state::dir_rev);
+    assert(std::fabs(out.left_duty01 - 1.5f / 8.0f) < 1e-4f);
+
+    out = run(0.3f, -0.3f);                      // braking eases off: stays reversed, keeps braking softly
+    assert(!out.dir_pending_left);
+    assert(std::fabs(out.left_duty01 - 0.3f / 8.0f) < 1e-4f);
+    out = run(0.3f, 0.5f);                       // push forward again (target is forward): forward again
+    assert(out.dir_pending_left);
+    (void)run(0.3f, 0.5f);
+    assert(motors.applied_left_dir() == perabot::core::dir_state::dir_fwd);
+    // So a reversal needs a swing from >= 0 V to below -0.8 V: noise around 0 V cannot chatter.
+
+    out = run(-0.3f, 0.0f);                      // target the other way (wheel_pi frozen, 0 V): reverse
+    assert(out.dir_pending_left);
+
+    // Encoder speed window: steps of 10, 20, 30 counts per 5 ms.
+    FakePcnt pcnt_l;
+    FakePcnt pcnt_r;
+    perabot::drivers::encoders_driver enc;
+    assert(enc.init(&pcnt_l, &pcnt_r));
+    assert(enc.speed_window() == perabot::config::tuning::encoder_speed_window_ticks);
+    enc.set_geometry(0.045f, 0.122f, 1000.0f, 1000.0f);
+    const float m_per_count = 3.14159265f * 0.045f / 1000.0f;
+    const int64_t sl = perabot::config::geometry::encoder_sign_left;
+    (void)enc.step(0ULL);
+    pcnt_l.count_ = 10 * sl;
+    (void)enc.step(5000ULL);
+    pcnt_l.count_ = 30 * sl;
+    (void)enc.step(10000ULL);
+    pcnt_l.count_ = 60 * sl;
+    enc.set_speed_window(1u);
+    auto ws = enc.step(15000ULL);
+    assert(std::fabs(ws.left_speed_mps - 30.0f * m_per_count / 0.005f) < 1e-3f);   // newest step only
+    enc.set_speed_window(2u);
+    pcnt_l.count_ = 100 * sl;                                                         // +40
+    ws = enc.step(20000ULL);
+    assert(std::fabs(ws.left_speed_mps - 70.0f * m_per_count / 0.010f) < 1e-3f);   // 30 + 40 over 10 ms
+    enc.set_speed_window(9u);
+    assert(enc.speed_window() == perabot::drivers::encoders_driver::k_speed_avg_window);
+    enc.set_speed_window(0u);
+    assert(enc.speed_window() == 1u);
+}
+
 void test_encoders_imu_lidar_sonar() {
     FakePcnt pcnt_l;
     FakePcnt pcnt_r;
@@ -267,6 +360,8 @@ void test_encoders_imu_lidar_sonar() {
 
 int main() {
     test_expander_and_motor_handshake();
+    test_motor_reverse_threshold_and_encoder_window();
+    std::printf("ok: motor reverse threshold, encoder speed window\n");
     test_encoders_imu_lidar_sonar();
     std::printf("PASS: test_drivers_trial1\n");
     return 0;

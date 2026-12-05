@@ -39,6 +39,7 @@ bool motor_driver::init(pwm_output* left_pwm,
     dir_applied_in_ = dir_applied_in;
 
     rail_voltage_v_ = config::tuning::motor_rail_volts;
+    reverse_threshold_v_ = config::tuning::motor_reverse_volts;
     current_left_duty_ = 0.0f;
     current_right_duty_ = 0.0f;
     applied_left_dir_ = core::dir_state::dir_coast;
@@ -74,15 +75,53 @@ void motor_driver::set_slew_limit(float max_duty_per_sec) noexcept {
     }
 }
 
+void motor_driver::set_reverse_threshold(float volts) noexcept {
+    if (volts >= 0.0f) {
+        reverse_threshold_v_ = volts;
+    }
+}
+
+namespace {
+
+float dir_sign(core::dir_state d) noexcept {
+    if (d == core::dir_state::dir_fwd) {
+        return 1.0f;
+    }
+    if (d == core::dir_state::dir_rev) {
+        return -1.0f;
+    }
+    return 0.0f;
+}
+
+core::dir_state opposite(core::dir_state d) noexcept {
+    return (d == core::dir_state::dir_fwd) ? core::dir_state::dir_rev : core::dir_state::dir_fwd;
+}
+
+}  // namespace
+
+// A reversal costs an I2C handshake and one CTRL tick at 0 V, so small opposite commands (controller noise around
+// zero) do not reverse: only a target the other way, or a strong opposite push (active braking), does.
 core::dir_state motor_driver::desired_dir_from_cmd(float speed_cmd,
                                                    float volts_cmd,
                                                    core::dir_state current_dir) const noexcept {
-    const float mag = (std::fabs(speed_cmd) > std::fabs(volts_cmd)) ? speed_cmd : volts_cmd;
-    if (mag > k_dir_reversal_threshold) {
-        return core::dir_state::dir_fwd;
+    const float cur = dir_sign(current_dir);
+    if (cur == 0.0f) {  // coast / brake: start in the commanded direction
+        const float mag = (std::fabs(volts_cmd) > k_dir_reversal_threshold) ? volts_cmd : speed_cmd;
+        if (mag > 1e-4f) {
+            return core::dir_state::dir_fwd;
+        }
+        if (mag < -1e-4f) {
+            return core::dir_state::dir_rev;
+        }
+        return current_dir;
     }
-    if (mag < -k_dir_reversal_threshold) {
-        return core::dir_state::dir_rev;
+    const float volts_along = volts_cmd * cur;
+    const float speed_along = speed_cmd * cur;
+    if (volts_along < -reverse_threshold_v_) {
+        return opposite(current_dir);
+    }
+    if (speed_along < -1e-4f && volts_along <= 0.0f) {
+        return opposite(current_dir);
     }
     return current_dir;
 }
@@ -166,8 +205,9 @@ motor_step_output motor_driver::apply_wheel_targets(const core::wheel_target& ta
     const float safe_dt = (dt_s > 0.0f && dt_s < 0.2f) ? dt_s : 0.005f;
     const float max_step = max_duty_slew_per_s_ * safe_dt;
 
-    float raw_duty_l = core::clamp_float(std::fabs(left_volts_cmd) / rail_voltage_v_, 0.0f, 1.0f);
-    float raw_duty_r = core::clamp_float(std::fabs(right_volts_cmd) / rail_voltage_v_, 0.0f, 1.0f);
+    // Volts along the applied direction; an opposite command too small to reverse gives 0 V.
+    float raw_duty_l = core::clamp_float(left_volts_cmd * dir_sign(applied_left_dir_) / rail_voltage_v_, 0.0f, 1.0f);
+    float raw_duty_r = core::clamp_float(right_volts_cmd * dir_sign(applied_right_dir_) / rail_voltage_v_, 0.0f, 1.0f);
 
     if (raw_duty_l > 0.001f && raw_duty_l < deadband_left_) {
         raw_duty_l = deadband_left_;
