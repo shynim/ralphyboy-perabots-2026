@@ -40,9 +40,12 @@ inline constexpr float wheel_track_m = 0.123f;
 // BNO085 mounting: its raw yaw grows clockwise seen from above; the code's convention is CCW positive
 // (pose_estimator: omega = (v_right - v_left) / track). Pass to imu_driver::set_calibration.
 inline constexpr float imu_yaw_sign = -1.0f;
-inline constexpr float front_swept_radius_m = 0.100f;
+// From the designer's CAD (5 Dec, top / bottom / side views scaled by its 121 mm wheel spacing, +-3 mm): front
+// corners (45 deg sonars, front plate) 101 mm from the axle midpoint; the gripper is at the REAR, open claw tips
+// 105 mm behind the axle (closed ~92), so it sets the turn-in-place radius. Front to open gripper tip 205 mm.
+inline constexpr float front_swept_radius_m = 0.101f;
 inline constexpr float max_safe_turn_in_place_radius_m = 0.105f;
-inline constexpr float max_chassis_dimension_m = 0.200f;
+inline constexpr float max_chassis_dimension_m = 0.205f;
 
 // Counts per WHEEL turn (x4 quadrature, ~50:1 N20). Measured 4 Dec 2026: 10 hand turns, L 1429.9, R 1429.7.
 inline constexpr float encoder_cpr_left = 1430.0f;
@@ -71,6 +74,7 @@ inline constexpr arm_footprint arm_footprints[arm_state_count] = {
 // clockwise and its 0 deg points almost backwards (yaw -169.56 deg, halves agree to 0.01 deg, tape to 0.34 deg).
 // x from stances A/B 5.4 / 11.9 mm (the LiDAR read the 300 mm drive 2.3 % long; encoders trusted), y with 16.5 mm
 // tyres. Pass yaw + sign to lidar_driver::set_angle_calib (the driver applies the angle; nothing else may).
+// The CAD puts the LiDAR hole centre ~10 mm ahead of the axle on the centre line: agrees with the spin fit.
 // x, y refit 5 Dec from the 6b-2 spin log (20261205_201058): the walls seen from all headings overlap best at
 // x 7, y 0 mm (CCW and CW spins agree to 1 mm; was 9, 11: the tape side value put the 6b-3 cubes ~2 cm left).
 // Range scale still open: cubes say ~2.5 % short, the 6b-1 drive said 2.3 % long (maybe a constant range offset).
@@ -79,16 +83,17 @@ inline constexpr float lidar_direction_sign = -1.0f;
 inline constexpr float lidar_scan_plane_height_m = 0.078f;
 
 inline constexpr size_t sonar_count = 5;
-// Order: 0=front, 1=front-left 45 deg, 2=front-right 45 deg, 3=left, 4=right
+// Order: 0=front, 1=front-left 45 deg, 2=front-right 45 deg, 3=left, 4=right. From the CAD (5 Dec, +-3 mm; were
+// guesses 0.070 / 0.055,0.045 / 0.000,0.060): side sonars sit 56 mm AHEAD of the axle, not on it.
 inline constexpr sensor_pose_2d sonar_poses[sonar_count] = {
-    {0.070f, 0.000f, 0.0f},
-    {0.055f, 0.045f, 0.78539816f},
-    {0.055f, -0.045f, -0.78539816f},
-    {0.000f, 0.060f, 1.57079633f},
-    {0.000f, -0.060f, -1.57079633f},
+    {0.095f, 0.000f, 0.0f},
+    {0.085f, 0.040f, 0.78539816f},
+    {0.085f, -0.040f, -0.78539816f},
+    {0.056f, 0.050f, 1.57079633f},
+    {0.056f, -0.050f, -1.57079633f},
 };
 
-inline constexpr float qtr_axle_forward_m = 0.065f;
+inline constexpr float qtr_axle_forward_m = 0.073f;  // CAD sensor row (5 Dec), was 0.065
 inline constexpr float qtr_lateral_offset_m = 0.0f;
 inline constexpr float qtr_pitch_m = 0.009525f;  // 0.375 in QTR-8RC sensor pitch
 
