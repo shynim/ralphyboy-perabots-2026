@@ -18,11 +18,12 @@ Tape measurements, in mm, taken BEFORE touching B7 (robot in stance A), tape hor
   --front-left   front wall -> front of the LEFT tyre (the tread at axle height, nearest the wall)
   --front-right  front wall -> front of the RIGHT tyre
   --side         left wall  -> outer face of the LEFT tyre
-  --tyre-width   width of the tyre tread (default 18; measure it once)
+  --tyre-width   width of the tyre tread (default 18, a guess: measure it once)
 Optional: --lidar-xy "x,y" (mm, from CAD or a ruler): then it also reports the LiDAR range bias per wall.
 
 Usage:
-    python tools/telem_rx.py --no-plot      (while the bench runs; Ctrl+C after "DONE")
+    while the bench runs, record it with the dashboard (Bench tab) or tools/telem_rx.py --no-plot; the newest log of
+    either is used unless a folder is given
     python tools/lidar_calib.py [telem_logs/<run>] --front-left 512 --front-right 514 --side 143 [--plot]
     python tools/lidar_calib.py --selftest  (synthetic walls with known answers)
 """
@@ -37,8 +38,9 @@ import statistics
 import sys
 
 # Mirrors of the firmware (keep in step):
-TRACK_MM = 121.2          # geometry::wheel_track_m (effective, from 4c-1)
+TRACK_MM = 123.0          # geometry::wheel_track_m (tape, wheel centres, wheels moved 5 Dec)
 TYRE_R_MM = 22.5          # nominal 45 mm tyre: the tape goes to its front at axle height
+TYRE_W_MM = 18.0          # tyre tread width (a guess, not measured yet)
 DRIVE_M = 0.30            # main.cpp k_drive_m
 PH_A, PH_B = 2, 5         # main.cpp bench_phase record_a / record_b
 GEOM_NOW = (10.0, 0.0, 0.0, 1.0)  # geometry.h lidar_pose x mm, y mm, yaw deg, lidar_direction_sign
@@ -59,17 +61,28 @@ def deg(a):
 
 # ---------------------------------------------------------------- loading
 def read_csv(path):
+    """Rows as dicts. Reads telem_rx.py logs (t_s, source, seq) and dashboard session logs (t_us, src, rseq)."""
     if not os.path.exists(path):
         return []
     with open(path, newline="") as f:
-        return list(csv.DictReader(f))
+        rows = list(csv.DictReader(f))
+    for r in rows:
+        if "t_s" not in r and "t_us" in r:
+            r["t_s"] = str(float(r["t_us"]) * 1e-6)
+        if "source" not in r and "src" in r:
+            r["source"] = r["src"]
+    return rows
 
 
-def newest_log(root):
-    cands = sorted(glob.glob(os.path.join(root, "*", "points.csv")))
+# telem_rx.py logs here, the dashboard (sibling repo Robot-Dashboard) logs its sessions there
+LOG_ROOTS = ["telem_logs", os.path.join("..", "Robot-Dashboard", "telem_logs")]
+
+
+def newest_log(roots):
+    cands = [p for root in roots for p in glob.glob(os.path.join(root, "*", "points.csv"))]
     if not cands:
-        sys.exit(f"no points.csv under {root}/ (run telem_rx.py while the bench runs)")
-    return os.path.dirname(cands[-1])
+        sys.exit(f"no points.csv under {' or '.join(roots)} (log the bench with the dashboard or telem_rx.py)")
+    return os.path.dirname(max(cands, key=os.path.getmtime))
 
 
 def load_run(folder, run):
@@ -399,13 +412,13 @@ def synth(seed=7):
                     out.append((round(r * math.cos(raw) * 1000) / 1000, round(r * math.sin(raw) * 1000) / 1000))
         return out
 
-    T, rt, w = TRACK_MM / 1000, TYRE_R_MM / 1000, 0.018
+    T, rt, w = TRACK_MM / 1000, TYRE_R_MM / 1000, TYRE_W_MM / 1000
     cy, sy = math.cos(truth["yaw"]), math.sin(truth["yaw"])
     fl = xf_w - (rt * cy - 0.5 * T * sy)   # tyre fronts (r, +-T/2) in world x
     fr = xf_w - (rt * cy + 0.5 * T * sy)
     sd = yl_w - (0.5 * T + 0.5 * w) * cy
     tape = {"front_left": round(fl * 1000), "front_right": round(fr * 1000), "side": round(sd * 1000),
-            "tyre_w": 18.0, "lidar_xy": None}
+            "tyre_w": TYRE_W_MM, "lidar_xy": None}
     odo = {"along": along, "side": side, "dyaw": dyaw, "yaw_spread_a": 0.0}
     return scan(poseA), scan(poseB), odo, tape, truth
 
@@ -434,7 +447,7 @@ def main():
     ap.add_argument("--front-left", type=float, help="mm, front wall -> front of the left tyre")
     ap.add_argument("--front-right", type=float, help="mm, front wall -> front of the right tyre")
     ap.add_argument("--side", type=float, help="mm, left wall -> outer face of the left tyre")
-    ap.add_argument("--tyre-width", type=float, default=18.0, help="mm (default 18)")
+    ap.add_argument("--tyre-width", type=float, default=TYRE_W_MM, help=f"mm (default {TYRE_W_MM})")
     ap.add_argument("--lidar-xy", help='"x,y" mm of the LiDAR centre from CAD / a ruler: reports range bias')
     ap.add_argument("--max-range", type=float, default=1.5, help="m, ignore points further than this (default 1.5)")
     ap.add_argument("--plot", action="store_true")
@@ -445,7 +458,7 @@ def main():
     if args.selftest:
         return selftest()
 
-    folder = args.folder or newest_log("telem_logs")
+    folder = args.folder or newest_log(LOG_ROOTS)
     run, A, B, odo, texts = load_run(folder, args.run)
     print(f"log {folder}, run {run}: {len(A)} points in A, {len(B)} in B")
     for t, src, txt in texts:

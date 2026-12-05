@@ -120,7 +120,7 @@ def main():
     ap.add_argument("log", nargs="?", help="telem_logs/<run> folder (default: newest with a calib.csv)")
     ap.add_argument("--logs", default="telem_logs")
     ap.add_argument("--measured-m", type=float, help="tape: how far the robot really went on m3 (fwd), metres")
-    ap.add_argument("--track-mm", type=float, default=121.2, help="geometry.h wheel_track_m the run used, mm")
+    ap.add_argument("--track-mm", type=float, default=123.0, help="geometry.h wheel_track_m the run used, mm")
     ap.add_argument("--wheel-left-mm", type=float, default=43.17, help="geometry.h wheel_diameter_left_m, mm")
     ap.add_argument("--wheel-right-mm", type=float, default=43.82, help="geometry.h wheel_diameter_right_m, mm")
     args = ap.parse_args()

@@ -34,7 +34,9 @@ inline constexpr float wheel_diameter_left_m = 0.04317f;
 inline constexpr float wheel_diameter_right_m = 0.04382f;
 inline constexpr float wheel_diameter_m = 0.04350f;   // mean, for code that needs one value
 inline constexpr float wheel_radius_m = wheel_diameter_m * 0.5f;
-inline constexpr float wheel_track_m = 0.1212f;       // effective (contact points), nominal 0.122
+// Track: wheels moved 5 Dec, now 123 mm centre to centre (tape). The 4c-1 effective value (121.2 vs 122 nominal)
+// was for the old spacing: redo the odometry spin calibration (calib_fit.py) for the new effective track.
+inline constexpr float wheel_track_m = 0.123f;
 // BNO085 mounting: its raw yaw grows clockwise seen from above; the code's convention is CCW positive
 // (pose_estimator: omega = (v_right - v_left) / track). Pass to imu_driver::set_calibration.
 inline constexpr float imu_yaw_sign = -1.0f;

@@ -57,6 +57,7 @@ tools/lidar_radar.py  live LiDAR radar plot for l1_lidar_bench radar mode
 tools/telem_rx.py     WiFi telemetry viewer/logger (beacon discovery, live plot, CSVs in telem_logs/)
 tools/motor_fit.py    fits Km/bias/Tm from motor_id.csv; tools/wheel_loop_plot.py analyses wheel_loop.csv
 tools/debug.ps1       debug (WiFi) build/flash/monitor wrapper; refuses to flash if WiFi is not in the build
+../Robot-Dashboard/   web dashboard (friend's repo, branch fw-sync): run.ps1 -NoFake; Bench tab = live view of the bench
 components/
   config/include/     pins.h geometry.h tuning.h timing.h        (header-only)
   core/include/       types.h units.h mailbox.h triple_buffer.h spsc_ring.h crc.h telem.h (header-only)
@@ -107,7 +108,7 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
   `motor_driver` reverses a wheel only for > `tuning::motor_reverse_volts` (0.8 V) opposite, or a target the other
   way; smaller opposite commands give 0 V (fewer I2C dir handshakes than the arch doc's plain sign rule).
 - Odometry (5 Dec, step 4c-1): `geometry.h` has per-wheel effective diameters (L 43.17, R 43.82 mm; nominal 45),
-  track 121.2 mm and `imu_yaw_sign = -1` (BNO085 raw yaw is CW-positive). 4c-2 tape: 1 m drives within ~1 mm, so the mean diameter
+  track 121.2 mm (wheels moved 5 Dec: track now 123 mm by tape, effective value to recalibrate) and `imu_yaw_sign = -1` (BNO085 raw yaw is CW-positive). 4c-2 tape: 1 m drives within ~1 mm, so the mean diameter
   is fine. The ~3 deg/m CCW drift (both directions) is removed by heading + line hold; the IMU is not the cause
   (10-turn spin ends square). Old apps still pass yaw sign +1.
 - Primitives (5 Dec, step 4c-2): drive_distance and turn follow a `trapezoid_profile` (time based, no slew);

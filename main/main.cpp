@@ -193,9 +193,15 @@ struct loop_window {
     uint32_t max_exec_us = 0u;
     uint32_t max_jitter_us = 0u;
     uint32_t late = 0u;
-    uint32_t items = 0u;
-    uint32_t extra = 0u;
+    uint32_t max_period_us = 0u;
+    uint32_t items = 0u;       // per task: CTRL cycles, IMU samples, LIDAR sectors (dashboard / telem_rx labels)
+    uint32_t max_age_us = 0u;  // per task: CTRL imu age, IMU sample age
+    uint32_t extra = 0u;       // per task: IMU max gap between samples, LIDAR rpm x10
     uint64_t window_start_us = 0ull;
+
+    void age(uint64_t age_us) {
+        if (age_us > max_age_us) max_age_us = static_cast<uint32_t>(age_us);
+    }
 
     void record(uint64_t period_us, uint64_t nominal_us, uint64_t late_us, uint64_t exec_us, bool late_only = false) {
         uint64_t jitter = 0ull;
@@ -205,6 +211,7 @@ struct loop_window {
             jitter = nominal_us - period_us;
         }
         if (exec_us > max_exec_us) max_exec_us = static_cast<uint32_t>(exec_us);
+        if (period_us > max_period_us) max_period_us = static_cast<uint32_t>(period_us);
         if (jitter > max_jitter_us) max_jitter_us = static_cast<uint32_t>(jitter);
         if (period_us > late_us) ++late;
     }
@@ -218,7 +225,9 @@ struct loop_window {
         st.late_count = late;
         st.ring_dropped = ch.dropped();
         st.stack_free_bytes = static_cast<uint32_t>(uxTaskGetStackHighWaterMark(nullptr));
+        st.max_period_us = max_period_us;
         st.items = items;
+        st.max_age_us = max_age_us;
         st.extra = extra;
         (void)ch.push(now_us, core::telem_record_type::loop_stats, &st, sizeof(st));
         *this = loop_window{};
@@ -440,6 +449,8 @@ void ctrl_task(void*) {
             (void)s_ch_ctrl.push(now_us, core::telem_record_type::ctrl_snapshot, &s, sizeof(s));
         }
 
+        win.items += 1u;
+        if (imu.timestamp_us > 0ull && now_us >= imu.timestamp_us) win.age(now_us - imu.timestamp_us);
         win.record(period_us, timing::ctrl_period_us, k_ctrl_late_us, s_clock.now_us() - now_us);
         if (win.due(now_us)) {
             push_health(s_ch_ctrl, now_us, s_motors.health());
@@ -577,6 +588,8 @@ void imu_task(void*) {
     uint64_t prev_us = s_clock.now_us();
     loop_window win{};
     win.window_start_us = prev_us;
+    uint32_t last_seq = 0u;
+    uint64_t last_sample_us = 0ull;
 
     for (;;) {
         (void)xTaskDelayUntil(&wake, ticks_at_least_one(k_imu_period_ms));
@@ -585,6 +598,17 @@ void imu_task(void*) {
         prev_us = now_us;
 
         s_imu.step(now_us);
+        const core::imu_sample smp = s_imu.latest();
+        if (smp.seq != last_seq && smp.timestamp_us > 0ull) {
+            win.items += 1u;
+            if (now_us >= smp.timestamp_us) win.age(now_us - smp.timestamp_us);
+            if (last_sample_us > 0ull && smp.timestamp_us > last_sample_us) {
+                const uint32_t gap_us = static_cast<uint32_t>(smp.timestamp_us - last_sample_us);
+                if (gap_us > win.extra) win.extra = gap_us;
+            }
+            last_seq = smp.seq;
+            last_sample_us = smp.timestamp_us;
+        }
 
         win.record(period_us, k_imu_period_ms * 1000ull, k_imu_late_us, s_clock.now_us() - now_us);
         if (win.due(now_us)) {
