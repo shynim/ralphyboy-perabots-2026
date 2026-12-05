@@ -24,6 +24,7 @@ enum class telem_record_type : uint8_t {
     device_health = 5,
     sonar_sample = 6,
     cpu_stats = 7,
+    motor_id_sample = 8,
 };
 
 // record_type 1: one CTRL tick. Pose fields stay 0 until the estimator runs in CTRL.
@@ -118,6 +119,27 @@ struct telem_cpu_stats {
     uint32_t ctrl_isr_late_max_us;    // CTRL: alarm ISR entry later than the 5 ms grid, worst in the window
 };
 static_assert(sizeof(telem_cpu_stats) == config::tuning::log_payload_bytes, "cpu stats must fill the payload");
+
+// record_type 8: one CTRL tick of the motor identification bench (open-loop voltage steps).
+// Raw counts, not speeds: tools/motor_fit.py differentiates them itself, so no filter lag hides Tm.
+struct telem_motor_id_sample {
+    uint32_t run;             // 1..N while a step runs or rests after it, 0 before the first
+    uint32_t t_run_us;        // since this run's voltage step was commanded
+    int32_t count_left;       // wheel_sample counts, forward positive
+    int32_t count_right;
+    float volts_left;         // commanded (0 while resting)
+    float volts_right;
+    float duty_left;          // applied by motor_driver, signed by the applied direction
+    float duty_right;
+    float speed_left_mps;     // encoders_driver speed (averaged), for comparison only
+    float speed_right_mps;
+    uint8_t phase;            // 0 waiting, 1 run, 2 rest, 3 done, 4 halted
+    uint8_t flags;            // bit0/1: left/right direction change pending
+    uint16_t reserved0;
+    uint32_t reserved1;
+};
+static_assert(sizeof(telem_motor_id_sample) == config::tuning::log_payload_bytes,
+              "motor id sample must fill the payload");
 
 // record_type 3: short event text, NUL-terminated within the payload.
 inline constexpr size_t k_telem_text_max = config::tuning::log_payload_bytes;

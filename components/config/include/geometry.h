@@ -33,8 +33,9 @@ inline constexpr float front_swept_radius_m = 0.100f;
 inline constexpr float max_safe_turn_in_place_radius_m = 0.105f;
 inline constexpr float max_chassis_dimension_m = 0.200f;
 
-inline constexpr float encoder_cpr_left = 100.0f;
-inline constexpr float encoder_cpr_right = 100.0f;
+// Counts per WHEEL turn (x4 quadrature, ~50:1 N20). Measured 4 Dec 2026: 10 hand turns, L 1429.9, R 1429.7.
+inline constexpr float encoder_cpr_left = 1430.0f;
+inline constexpr float encoder_cpr_right = 1430.0f;
 // Raw PCNT count direction when that wheel drives the robot forward (motors are mirrored).
 // Measured 3 Dec 2026 on the L1 motors bench.
 inline constexpr int8_t encoder_sign_left = -1;

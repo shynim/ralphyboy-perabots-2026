@@ -186,6 +186,20 @@ void test_encoders_imu_lidar_sonar() {
     const float expected_circ = 3.14159265358979323846f * 0.045f;
     assert(std::fabs(ws.left_speed_mps - expected_circ) < 1e-3f);
 
+    // Config defaults (no set_geometry): one measured wheel turn in 1 s = one circumference per second.
+    perabot::drivers::encoders_driver enc_cfg;
+    pcnt_l.count_ = 0;
+    pcnt_r.count_ = 0;
+    assert(enc_cfg.init(&pcnt_l, &pcnt_r));
+    (void)enc_cfg.step(1000000ULL);
+    const int32_t turn = static_cast<int32_t>(perabot::config::geometry::encoder_cpr_left);
+    pcnt_l.count_ = turn * perabot::config::geometry::encoder_sign_left;
+    pcnt_r.count_ = turn * perabot::config::geometry::encoder_sign_right;
+    const auto ws_cfg = enc_cfg.step(2000000ULL);
+    const float circ_cfg = 3.14159265358979323846f * perabot::config::geometry::wheel_diameter_m;
+    assert(std::fabs(ws_cfg.left_speed_mps - circ_cfg) < 1e-3f);
+    assert(std::fabs(ws_cfg.right_speed_mps - circ_cfg) < 1e-3f);
+
     uint8_t rvc[19]{};
     rvc[0] = 0xAAu;
     rvc[1] = 0x55u;

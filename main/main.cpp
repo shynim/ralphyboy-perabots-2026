@@ -1,19 +1,16 @@
-// L2 Trial 1 real-time bench, step 3: every Trial 1 task at its Trial 1 rate and priority, real sensors, fake
-// control/perception/mission work. Measures whether any task runs late and how old its input data is.
-// Run it twice: competition build (no radio) and debug build (WiFi telemetry), and compare.
-// WHEELS OFF THE GROUND. ABORT (GPIO0) stops the motors.
+// L2 step 4a-2: motor identification bench (open-loop voltage steps), after P. Harrison's feedforward method.
+// Measures per wheel: steady speed vs volts (-> Km and bias) and the first-order time constant Tm.
+// ROBOT ON THE FLOOR with ~1 m of clear straight space (or wheels off the ground for the unloaded numbers).
+// Touch task button 2 (B7) to start (again after "done" to repeat). ABORT (GPIO0) stops everything.
 //
-// core 1  CTRL      prio 20, 5 ms   real encoders + motors (dir handshake via SENSOR_IO), reads IMU and obstacle
-//                                    mailboxes, FAKE estimator/pursuit/PI (busy k_ctrl_work_us)
-// core 0  SENSOR_IO prio 20, 5 ms   sole I2C owner: dir handshake, STBY, 5 sonars (~50 ms apart), buttons, expander
-//         IMU       prio 19, 5 ms   real BNO085 RVC on UART2 -> mailbox
-//         LIDAR     prio 18, 5 ms   real LDS on UART1 + rpm PI -> sectors in a triple buffer
-//         PERCEPT   prio 10, 20 ms  takes each new sector: FAKE occupancy (busy) -> obstacle summary mailbox;
-//                                    FAKE A* (busy) every 200 ms
-//         MISSION   prio 8,  50 ms  FAKE (busy), reads the obstacle summary
-//         TELEM     prio 2,  20 ms  WiFi frames to tools/telem_rx.py (debug build); UART: timing table every 5 s
-//                                    when no PC is connected, else a one-line verdict. First 10 s not counted.
-// The fake loads are deliberately on the heavy side; tune the k_*_work_us constants as real code lands.
+// Sequence: for each test voltage V: +V for 1 s (forward), brake 1.2 s, -V for 1 s (back), brake 1.2 s.
+// Both wheels get the same voltage, open loop: no controller, no deadband boost, no slew limit, so the
+// motors see a clean voltage step. Forward and back runs keep the robot near where it started.
+//
+// CTRL (core 1, 5 ms): encoders -> sequencer -> motor_driver -> PWM; one motor_id record per tick
+//   (raw counts) for tools/motor_fit.py, and a one-line summary per run (steady speed, 63 % rise time).
+// SENSOR_IO (core 0): sole I2C owner: dir_request -> port B -> dir_applied, STBY, touch button 2 on B7 (start).
+// TELEM (core 0): WiFi frames to tools/telem_rx.py (debug build) + summaries and text on the UART.
 
 #include <atomic>
 #include <cinttypes>
@@ -21,40 +18,31 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "driver/gpio.h"
-#include "driver/gptimer.h"
-#include "esp_attr.h"
 #include "esp_log.h"
-#include "esp_memory_utils.h"
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
-#include "capture.h"
 #include "clock.h"
 #include "encoders.h"
 #include "expander.h"
 #include "geometry.h"
 #include "i2c.h"
-#include "imu.h"
-#include "lidar.h"
 #include "mailbox.h"
 #include "motors.h"
 #include "pcnt.h"
 #include "pins.h"
 #include "pwm.h"
-#include "sonar.h"
 #include "telem.h"
 #include "timing.h"
-#include "triple_buffer.h"
 #include "tuning.h"
 #include "types.h"
-#include "uart.h"
 #include "udp_link.h"
+#include "units.h"
 
 namespace {
 
@@ -66,39 +54,13 @@ namespace core = perabot::core;
 namespace hal = perabot::hal;
 namespace drivers = perabot::drivers;
 
-constexpr const char* k_tag = "l2_t1_rt";
-constexpr size_t k_sonars = geometry::sonar_count;
-
-// Task periods (ms) and "late" thresholds (wake-to-wake period above this counts as late).
+constexpr const char* k_tag = "l2_motor_id";
 constexpr uint32_t k_ctrl_period_ms = 5u;
-constexpr uint32_t k_io_wait_ms = 5u;       // SENSOR_IO also wakes on CTRL's notify
-constexpr uint32_t k_imu_period_ms = 5u;    // RVC sends every 10 ms; polling at 5 ms keeps timestamps tight
-constexpr uint32_t k_lidar_period_ms = 5u;
-constexpr uint32_t k_percept_period_ms = 20u;
-constexpr uint32_t k_mission_period_ms = 50u;
-// CTRL: arch jitter target (timing::ctrl_jitter_target_us = 100 us) is the limit now that a GPTimer wakes it.
-constexpr uint64_t k_ctrl_late_us = timing::ctrl_period_us + timing::ctrl_jitter_target_us;
+constexpr uint32_t k_io_wait_ms = 5u;              // SENSOR_IO also wakes on its own every 5 ms
+constexpr uint64_t k_ctrl_late_us = 6000ull;
 constexpr uint64_t k_io_late_us = 10000ull;
-constexpr uint64_t k_imu_late_us = 10000ull;
-constexpr uint64_t k_lidar_late_us = 10000ull;
-constexpr uint64_t k_percept_late_us = 40000ull;
-constexpr uint64_t k_mission_late_us = 100000ull;
-
-// Fake work (busy loops standing in for code that is not written yet).
-constexpr uint64_t k_ctrl_work_us = 400ull;            // estimator + pursuit + PI + governor
-constexpr uint64_t k_percept_sector_work_us = 3000ull;  // deskew + occupancy update per sector
-constexpr uint64_t k_percept_plan_work_us = 15000ull;   // bounded A* replan
-constexpr uint64_t k_percept_plan_period_us = 200000ull;
-constexpr uint64_t k_mission_work_us = 200ull;
-
 constexpr uint32_t k_glitch_filter_ns = 1000u;
-constexpr uint8_t k_mcp_gpiob_reg = 0x13u;         // MCP23017 GPIOB: task buttons B0/B1
-constexpr uint64_t k_start_delay_us = 5000000ull;  // STBY low, nothing moves for the first 5 s
-constexpr size_t k_imu_uart_rx_bytes = 1024u;
-constexpr size_t k_lidar_uart_rx_bytes = 2048u;
-constexpr uint32_t k_report_every_windows = 5u;   // UART table / verdict every 5 s
-constexpr size_t k_bench_telem_stack_bytes = 6144u;
-constexpr uint64_t k_warmup_us = 10000000ull;     // boot, sensor start-up, WiFi join: not counted
+constexpr uint8_t k_mcp_gpiob_reg = 0x13u;         // MCP23017 GPIOB: touch buttons B6/B7 (pins::mcp_btn_*)
 
 #if defined(CONFIG_PERABOT_TELEM_WIFI)
 constexpr const char* k_ssid = CONFIG_PERABOT_TELEM_WIFI_SSID;
@@ -108,34 +70,27 @@ constexpr const char* k_ssid = "";
 constexpr const char* k_password = "";
 #endif
 
-// ---------------------------------------------------------------- Trial-1-like motion (volts at a 6 V rail)
-enum class phase : uint8_t { waiting, cruise, stop1, spin, stop2, back_up, stop3, halted };
+// ---------------------------------------------------------------- test sequence
+// Volts at the motor (duty = volts / motor_rail_volts). Above ~4 V the wheels may slip at the start
+// (Harrison); motor_fit.py fits Km/bias on all and Tm on the lower ones by default.
+constexpr float k_test_volts[] = {1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 3.5f, 4.0f, 5.0f};
+constexpr uint32_t k_level_count = sizeof(k_test_volts) / sizeof(k_test_volts[0]);
+constexpr uint32_t k_run_count = 2u * k_level_count;   // each level forward, then back
+constexpr uint64_t k_run_us = 1000000ull;              // >= 5 time constants if Tm <= 0.2 s
+constexpr uint64_t k_rest_us = 1200000ull;             // brake to standstill before the next step
+constexpr float k_step_slew_duty_per_s = 1000.0f;      // effectively no slew limit: a clean step
+constexpr size_t k_max_samples = 240u;                 // 1 s at 5 ms plus margin
+constexpr size_t k_steady_samples = 60u;               // last 0.3 s of a run = steady state
+constexpr size_t k_diff_half = 2u;                     // speed by central difference over +-2 ticks (20 ms)
 
-constexpr float k_cruise_v = 1.8f;
-constexpr float k_steer_v = 0.4f;
-constexpr float k_spin_v = 1.8f;
-constexpr float k_back_v = 1.5f;
-constexpr uint64_t k_cycle_us = 10000000ull;
+enum class id_phase : uint8_t { waiting = 0, run = 1, rest = 2, done = 3, halted = 4 };
 
-struct motion_cmd {
-    phase ph;
-    float left_v;
-    float right_v;
-};
-
-motion_cmd motion_at(uint64_t since_start_us) {
-    const uint64_t t = since_start_us % k_cycle_us;
-    if (t < 6000000ull) {
-        const float steer = k_steer_v * std::sinf(static_cast<float>(t) * 1e-6f * 2.0943951f);  // 3 s period
-        return {phase::cruise, k_cruise_v + steer, k_cruise_v - steer};
-    }
-    if (t < 6500000ull) return {phase::stop1, 0.0f, 0.0f};
-    if (t < 7500000ull) return {phase::spin, -k_spin_v, k_spin_v};
-    if (t < 8000000ull) return {phase::stop2, 0.0f, 0.0f};
-    if (t < 9000000ull) return {phase::back_up, -k_back_v, -k_back_v};
-    return {phase::stop3, 0.0f, 0.0f};
+float run_volts(uint32_t run_idx) {
+    const float v = k_test_volts[run_idx / 2u];
+    return (run_idx % 2u == 0u) ? v : -v;
 }
 
+// Placeholder speed for motor_driver: only its sign and non-zero-ness matter (direction + "drive").
 float nominal_speed(float volts) {
     return (volts > 0.0f) ? 0.1f : (volts < 0.0f) ? -0.1f : 0.0f;
 }
@@ -156,95 +111,28 @@ hal::EspPcntCounter s_pcnt_right;
 drivers::expander_driver s_expander;
 drivers::motor_driver s_motors;
 drivers::encoders_driver s_encoders;
-hal::EspCaptureTimer s_echo[k_sonars];
-drivers::sonar_array_driver s_sonars;
-hal::EspUartSource s_imu_uart;
-drivers::imu_driver s_imu;
-hal::EspUartSource s_lidar_uart;
-hal::EspPwmOutput s_lidar_pwm;
-drivers::lidar_driver s_lidar;
 
 core::mailbox<core::dir_request> s_dir_req;
 core::mailbox<core::dir_applied> s_dir_applied;
-core::mailbox<core::imu_sample> s_imu_mbox;
-core::mailbox<core::obstacle_summary> s_obs_mbox;
-core::triple_buffer<core::lidar_sector> s_sectors;
 std::atomic<bool> s_stby_want{false};
+std::atomic<bool> s_start_request{false};
 TaskHandle_t s_sensor_io_handle = nullptr;
-TaskHandle_t s_task_handles[8]{};  // by core::task_id, for the CPU table
-
-// ---- CTRL wake-up: a GPTimer alarm on core 1 (arch), not the FreeRTOS tick. On the S3 only core 0 advances
-// the tick count, so with tick-based delays anything that holds off core 0's tick (WiFi, flash, critical
-// sections) also delays CTRL on core 1. The alarm ISR is allocated on core 1 because CTRL installs it.
-gptimer_handle_t s_ctrl_timer = nullptr;
-TaskHandle_t s_ctrl_handle = nullptr;
-volatile uint64_t s_ctrl_alarm_us = 0ull;  // ISR -> CTRL, same core; next write is 5 ms later
-std::atomic<uint32_t> s_ctrl_wake_max_us{0u};
-std::atomic<uint32_t> s_ctrl_isr_late_max_us{0u};  // alarm-to-alarm interval over 5 ms: the ISR itself ran late
-std::atomic<uint32_t> s_ctrl_overruns{0u};
-std::atomic<uint32_t> s_ctrl_timer_misses{0u};
-
-bool IRAM_ATTR ctrl_alarm_isr(gptimer_handle_t, const gptimer_alarm_event_data_t*, void*) {
-    s_ctrl_alarm_us = static_cast<uint64_t>(esp_timer_get_time());
-    BaseType_t woken = pdFALSE;
-    vTaskNotifyGiveFromISR(s_ctrl_handle, &woken);
-    return woken == pdTRUE;
-}
-
-// Call from CTRL itself (core 1). 1 MHz count, alarm every ctrl_period_us, auto-reload.
-bool start_ctrl_timer() {
-    gptimer_config_t cfg{};
-    cfg.clk_src = GPTIMER_CLK_SRC_DEFAULT;
-    cfg.direction = GPTIMER_COUNT_UP;
-    cfg.resolution_hz = 1000000u;
-    if (gptimer_new_timer(&cfg, &s_ctrl_timer) != ESP_OK) return false;
-    gptimer_event_callbacks_t cbs{};
-    cbs.on_alarm = ctrl_alarm_isr;
-    gptimer_alarm_config_t alarm{};
-    alarm.alarm_count = timing::ctrl_period_us;
-    alarm.reload_count = 0u;
-    alarm.flags.auto_reload_on_alarm = true;
-    return gptimer_register_event_callbacks(s_ctrl_timer, &cbs, nullptr) == ESP_OK &&
-           gptimer_set_alarm_action(s_ctrl_timer, &alarm) == ESP_OK && gptimer_enable(s_ctrl_timer) == ESP_OK &&
-           gptimer_start(s_ctrl_timer) == ESP_OK;
-}
 
 core::telem_channel s_ch_ctrl{core::task_id::task_ctrl};
 core::telem_channel s_ch_io{core::task_id::task_sensor_io};
-core::telem_channel s_ch_imu{core::task_id::task_imu};
-core::telem_channel s_ch_lidar{core::task_id::task_lidar};
-core::telem_channel s_ch_percept{core::task_id::task_percept};
-core::telem_channel s_ch_mission{core::task_id::task_mission};
 core::telem_channel s_ch_telem{core::task_id::task_telem};
-core::telem_channel* const s_channels[] = {&s_ch_ctrl,    &s_ch_io,      &s_ch_imu,  &s_ch_lidar,
-                                           &s_ch_percept, &s_ch_mission, &s_ch_telem};
+core::telem_channel* const s_channels[] = {&s_ch_ctrl, &s_ch_io, &s_ch_telem};
 
 TickType_t ticks_at_least_one(uint32_t ms) {
     const TickType_t t = pdMS_TO_TICKS(ms);
     return (t > 0) ? t : 1;
 }
 
-float busy_work(uint64_t until_us, float seed) {
-    float acc = seed;
-    while (s_clock.now_us() < until_us) {
-        acc = acc * 0.999f + std::sinf(acc);
-    }
-    return acc;
-}
-
-uint32_t clamp_u32(uint64_t v) { return (v > 0xFFFFFFFFull) ? 0xFFFFFFFFu : static_cast<uint32_t>(v); }
-uint64_t age_of(uint64_t now_us, uint64_t ts_us) { return (ts_us > 0ull && now_us > ts_us) ? now_us - ts_us : 0ull; }
-
 // Per-task loop health over one stats window; owned by that task only.
-// late_only: for event-driven loops (SENSOR_IO) an early wake is normal, so only lateness counts as jitter.
 struct loop_window {
     uint32_t max_exec_us = 0u;
     uint32_t max_jitter_us = 0u;
-    uint32_t max_period_us = 0u;
     uint32_t late = 0u;
-    uint32_t items = 0u;
-    uint32_t max_age_us = 0u;
-    uint32_t extra = 0u;
     uint64_t window_start_us = 0ull;
 
     void record(uint64_t period_us, uint64_t nominal_us, uint64_t late_us, uint64_t exec_us, bool late_only = false) {
@@ -254,36 +142,20 @@ struct loop_window {
         } else if (!late_only) {
             jitter = nominal_us - period_us;
         }
-        if (exec_us > max_exec_us) max_exec_us = clamp_u32(exec_us);
-        if (jitter > max_jitter_us) max_jitter_us = clamp_u32(jitter);
-        if (period_us > max_period_us) max_period_us = clamp_u32(period_us);
+        if (exec_us > max_exec_us) max_exec_us = static_cast<uint32_t>(exec_us);
+        if (jitter > max_jitter_us) max_jitter_us = static_cast<uint32_t>(jitter);
         if (period_us > late_us) ++late;
-    }
-    void note_age(uint64_t age_us) {
-        if (age_us > max_age_us) max_age_us = clamp_u32(age_us);
-    }
-    void note_extra_max(uint64_t v) {
-        if (v > extra) extra = clamp_u32(v);
     }
 
     bool due(uint64_t now_us) const { return now_us - window_start_us >= timing::telem_stats_period_us; }
 
-    core::telem_loop_stats stats(const core::telem_channel& ch) const {
+    void publish(uint64_t now_us, core::telem_channel& ch) {
         core::telem_loop_stats st{};
         st.max_exec_us = max_exec_us;
         st.max_jitter_us = max_jitter_us;
         st.late_count = late;
         st.ring_dropped = ch.dropped();
         st.stack_free_bytes = static_cast<uint32_t>(uxTaskGetStackHighWaterMark(nullptr));
-        st.max_period_us = max_period_us;
-        st.items = items;
-        st.max_age_us = max_age_us;
-        st.extra = extra;
-        return st;
-    }
-
-    void publish(uint64_t now_us, core::telem_channel& ch) {
-        const core::telem_loop_stats st = stats(ch);
         (void)ch.push(now_us, core::telem_record_type::loop_stats, &st, sizeof(st));
         *this = loop_window{};
         window_start_us = now_us;
@@ -296,103 +168,133 @@ void push_health(core::telem_channel& ch, uint64_t now_us, const core::health_re
     h.state = static_cast<uint8_t>(rep.state);
     h.error_count = rep.error_count;
     h.drop_count = rep.drop_count;
-    h.last_sample_age_us = clamp_u32(age_of(now_us, rep.last_sample_us));
+    h.last_sample_age_us = (rep.last_sample_us > 0ull && now_us >= rep.last_sample_us)
+                               ? static_cast<uint32_t>(now_us - rep.last_sample_us)
+                               : 0u;
     (void)ch.push(now_us, core::telem_record_type::device_health, &h, sizeof(h));
+}
+
+// ---------------------------------------------------------------- per-run quick summary (UART check, no PC needed)
+// The real fit is tools/motor_fit.py on the motor_id records; this only shows the numbers are sane.
+struct run_log {
+    uint32_t t_us[k_max_samples];
+    int32_t count_l[k_max_samples];
+    int32_t count_r[k_max_samples];
+    size_t n = 0u;
+    int32_t step_l = -1;   // first sample with the left wheel's duty applied (after the direction handshake)
+    int32_t step_r = -1;
+
+    void reset() {
+        n = 0u;
+        step_l = -1;
+        step_r = -1;
+    }
+
+    void add(uint32_t t, int32_t cl, int32_t cr, bool driving_l, bool driving_r) {
+        if (n >= k_max_samples) return;
+        if (driving_l && step_l < 0) step_l = static_cast<int32_t>(n);
+        if (driving_r && step_r < 0) step_r = static_cast<int32_t>(n);
+        t_us[n] = t;
+        count_l[n] = cl;
+        count_r[n] = cr;
+        ++n;
+    }
+};
+
+run_log s_run;  // CTRL only
+
+constexpr float k_m_per_count_l = core::k_pi * geometry::wheel_diameter_m / geometry::encoder_cpr_left;
+constexpr float k_m_per_count_r = core::k_pi * geometry::wheel_diameter_m / geometry::encoder_cpr_right;
+
+// Steady speed (mm/s, last 0.3 s) and 63 % rise time (ms from the applied step) of one wheel.
+void wheel_summary(const int32_t* counts, int32_t step, float m_per_count, int32_t& v_mm_s, int32_t& t63_ms) {
+    v_mm_s = 0;
+    t63_ms = -1;
+    const size_t n = s_run.n;
+    if (n < k_steady_samples + 2u || step < 0) return;
+    const size_t a = n - 1u - k_steady_samples;
+    const size_t b = n - 1u;
+    const float dt_s = static_cast<float>(s_run.t_us[b] - s_run.t_us[a]) * 1e-6f;
+    if (dt_s <= 0.0f) return;
+    const float v_ss = static_cast<float>(counts[b] - counts[a]) * m_per_count / dt_s;
+    v_mm_s = static_cast<int32_t>(std::lround(v_ss * 1000.0f));
+    if (std::fabs(v_ss) < 0.01f) return;  // did not move: below the stiction voltage
+    for (size_t i = static_cast<size_t>(step) + k_diff_half; i + k_diff_half < n; ++i) {
+        const float span_s = static_cast<float>(s_run.t_us[i + k_diff_half] - s_run.t_us[i - k_diff_half]) * 1e-6f;
+        if (span_s <= 0.0f) continue;
+        const float v = static_cast<float>(counts[i + k_diff_half] - counts[i - k_diff_half]) * m_per_count / span_s;
+        if (v / v_ss >= 0.632f) {
+            t63_ms = static_cast<int32_t>((s_run.t_us[i] - s_run.t_us[static_cast<size_t>(step)]) / 1000u);
+            return;
+        }
+    }
 }
 
 // ---------------------------------------------------------------- CTRL (core 1)
 void ctrl_task(void*) {
-    s_ctrl_handle = xTaskGetCurrentTaskHandle();
-    const bool use_timer = start_ctrl_timer();
-    TickType_t wake = xTaskGetTickCount();  // only for the fallback if the GPTimer could not start
-    const uint64_t boot_us = s_clock.now_us();
-    uint64_t prev_us = boot_us;
-    uint64_t start_us = 0ull;
+    TickType_t wake = xTaskGetTickCount();
+    uint64_t prev_us = s_clock.now_us();
     loop_window win{};
     win.window_start_us = prev_us;
     uint32_t tick = 0u;
-    float sink = 1.0f;
-    bool halted = false;
-    phase last_phase = phase::waiting;
+
+    id_phase ph = id_phase::waiting;
+    uint32_t run_idx = 0u;        // index of the current or next run
+    uint64_t phase_start_us = 0ull;
 
     auto halt = [&](uint64_t now_us, const char* why) {
-        halted = true;
+        ph = id_phase::halted;
         s_motors.safe();
         s_stby_want.store(false);
         (void)s_ch_ctrl.push_text(now_us, why);
         if (s_sensor_io_handle != nullptr) xTaskNotifyGive(s_sensor_io_handle);
     };
 
-    uint64_t prev_alarm_us = 0ull;
-    if (!use_timer) (void)s_ch_ctrl.push_text(s_clock.now_us(), "GPTimer FAILED: CTRL on tick delays");
-
     for (;;) {
-        if (use_timer) {
-            // Fallback timeout 4 periods: only if the alarm stopped. More than 1 pending = CTRL overran a period.
-            const uint32_t pending = ulTaskNotifyTake(pdTRUE, ticks_at_least_one(4u * k_ctrl_period_ms));
-            if (pending == 0u) {
-                s_ctrl_timer_misses.fetch_add(1u);
-            } else {
-                const uint64_t alarm_us = s_ctrl_alarm_us;
-                const uint32_t lat = clamp_u32(age_of(s_clock.now_us(), alarm_us));
-                if (lat > s_ctrl_wake_max_us.load()) s_ctrl_wake_max_us.store(lat);
-                if (pending > 1u) {
-                    s_ctrl_overruns.fetch_add(pending - 1u);
-                } else if (prev_alarm_us != 0ull && alarm_us - prev_alarm_us > timing::ctrl_period_us) {
-                    // The hardware alarm is exact, so a longer gap between two ISR entries = interrupts were
-                    // held off on core 1 (critical section / kernel lock), not a scheduling delay.
-                    const uint32_t late = clamp_u32(alarm_us - prev_alarm_us - timing::ctrl_period_us);
-                    if (late > s_ctrl_isr_late_max_us.load()) s_ctrl_isr_late_max_us.store(late);
-                }
-                prev_alarm_us = alarm_us;
-            }
-        } else {
-            (void)xTaskDelayUntil(&wake, ticks_at_least_one(k_ctrl_period_ms));
-        }
+        (void)xTaskDelayUntil(&wake, ticks_at_least_one(k_ctrl_period_ms));
         const uint64_t now_us = s_clock.now_us();
         const uint64_t period_us = now_us - prev_us;
         prev_us = now_us;
         const float dt_s = static_cast<float>(period_us) * 1e-6f;
-        ++win.items;
 
         const core::wheel_sample ws = s_encoders.step(now_us);
 
-        // Inputs the real estimator/governor will use: how old are they when CTRL reads them?
-        core::imu_sample imu{};
-        if (s_imu_mbox.read(imu)) win.note_age(age_of(now_us, imu.timestamp_us));
-        core::obstacle_summary obs{};
-        if (s_obs_mbox.read(obs)) win.note_extra_max(age_of(now_us, obs.timestamp_us));
-
-        if (!halted && gpio_get_level(static_cast<gpio_num_t>(pins::abort_btn_gpio)) == 0) {
+        if (ph != id_phase::halted && gpio_get_level(static_cast<gpio_num_t>(pins::abort_btn_gpio)) == 0) {
             halt(now_us, "ABORT button: motors off, STBY low");
         }
 
-        motion_cmd cmd{phase::waiting, 0.0f, 0.0f};
-        if (halted) {
-            cmd.ph = phase::halted;
-        } else if (now_us - boot_us >= k_start_delay_us) {
-            if (start_us == 0ull) {
-                start_us = now_us;
-                s_stby_want.store(true);
-                xTaskNotifyGive(s_sensor_io_handle);
-                (void)s_ch_ctrl.push_text(now_us, "STBY high: motion starts");
-            }
-            cmd = motion_at(now_us - start_us);
+        // ---- sequencer
+        if ((ph == id_phase::waiting || ph == id_phase::done) && s_start_request.exchange(false)) {
+            ph = id_phase::rest;  // a rest first: STBY settles, the robot is still
+            run_idx = 0u;
+            phase_start_us = now_us;
+            s_stby_want.store(true);
+            xTaskNotifyGive(s_sensor_io_handle);
+            (void)s_ch_ctrl.push_text(now_us, "START: 16 voltage steps, stand clear");
         }
-        if (cmd.ph != last_phase) {
-            static constexpr const char* k_names[] = {"waiting", "cruise", "stop", "spin left", "stop",
-                                                      "back up", "stop", "halted"};
-            (void)s_ch_ctrl.push_text(now_us, k_names[static_cast<uint8_t>(cmd.ph)]);
-            last_phase = cmd.ph;
+        if (ph == id_phase::rest && now_us - phase_start_us >= k_rest_us) {
+            if (run_idx < k_run_count) {
+                ph = id_phase::run;
+                phase_start_us = now_us;
+                s_run.reset();
+            } else {
+                ph = id_phase::done;
+                s_stby_want.store(false);
+                xTaskNotifyGive(s_sensor_io_handle);
+                (void)s_ch_ctrl.push_text(now_us, "DONE: button 2 repeats, ABORT stops");
+            }
         }
 
+        const float volts = (ph == id_phase::run) ? run_volts(run_idx) : 0.0f;
+
+        // ---- motors (open loop)
         drivers::motor_step_output out{};
-        if (!halted) {
+        if (ph != id_phase::halted) {
             core::wheel_target target{};
             target.issue_time_us = now_us;
-            target.left_speed_mps = nominal_speed(cmd.left_v);
-            target.right_speed_mps = nominal_speed(cmd.right_v);
-            out = s_motors.apply_wheel_targets(target, cmd.left_v, cmd.right_v, dt_s, now_us, false, false);
+            target.left_speed_mps = nominal_speed(volts);
+            target.right_speed_mps = nominal_speed(volts);
+            out = s_motors.apply_wheel_targets(target, volts, volts, dt_s, now_us, false, false);
             if (out.dir_pending_left || out.dir_pending_right) {
                 xTaskNotifyGive(s_sensor_io_handle);
             }
@@ -402,22 +304,59 @@ void ctrl_task(void*) {
             }
         }
 
-        sink = busy_work(s_clock.now_us() + k_ctrl_work_us, sink);  // FAKE estimator/pursuit/PI/governor
+        const uint32_t t_run_us = (ph == id_phase::run || ph == id_phase::rest)
+                                      ? static_cast<uint32_t>(now_us - phase_start_us)
+                                      : 0u;
+        if (ph == id_phase::run) {
+            s_run.add(t_run_us, ws.left_count, ws.right_count, out.left_duty01 > 0.0f, out.right_duty01 > 0.0f);
+        }
 
+        // ---- one record per tick while the sequence runs
+        if (ph == id_phase::run || ph == id_phase::rest) {
+            core::telem_motor_id_sample m{};
+            m.run = (ph == id_phase::run) ? run_idx + 1u : run_idx;  // a rest belongs to the run before it
+            m.t_run_us = t_run_us;
+            m.count_left = ws.left_count;
+            m.count_right = ws.right_count;
+            m.volts_left = volts;
+            m.volts_right = volts;
+            m.duty_left = out.left_duty01 * (s_motors.applied_left_dir() == core::dir_state::dir_rev ? -1.0f : 1.0f);
+            m.duty_right = out.right_duty01 * (s_motors.applied_right_dir() == core::dir_state::dir_rev ? -1.0f : 1.0f);
+            m.speed_left_mps = ws.left_speed_mps;
+            m.speed_right_mps = ws.right_speed_mps;
+            m.phase = static_cast<uint8_t>(ph);
+            m.flags = static_cast<uint8_t>((out.dir_pending_left ? 1u : 0u) | (out.dir_pending_right ? 2u : 0u));
+            (void)s_ch_ctrl.push(now_us, core::telem_record_type::motor_id_sample, &m, sizeof(m));
+        }
+
+        // ---- end of a run: summary line, then rest
+        if (ph == id_phase::run && now_us - phase_start_us >= k_run_us) {
+            int32_t vl = 0, tl = -1, vr = 0, tr = -1;
+            wheel_summary(s_run.count_l, s_run.step_l, k_m_per_count_l, vl, tl);
+            wheel_summary(s_run.count_r, s_run.step_r, k_m_per_count_r, vr, tr);
+            const int32_t v10 = static_cast<int32_t>(std::lround(volts * 10.0f));
+            char line[core::k_telem_text_max];
+            std::snprintf(line, sizeof(line), "r%02" PRIu32 " %c%" PRId32 ".%" PRId32 "V L%+5" PRId32 " %3" PRId32
+                          "ms R%+5" PRId32 " %3" PRId32 "ms",
+                          run_idx + 1u, v10 < 0 ? '-' : '+', std::abs(v10) / 10, std::abs(v10) % 10, vl, tl, vr, tr);
+            (void)s_ch_ctrl.push_text(now_us, line);
+            ph = id_phase::rest;
+            phase_start_us = now_us;
+            ++run_idx;
+        }
+
+        // ---- live plot in telem_rx.py (wheel speeds and duty at 100 Hz)
         if (++tick % tuning::telem_ctrl_decimation == 0u) {
             core::telem_ctrl_snapshot s{};
             s.meas_left_mps = ws.left_speed_mps;
             s.meas_right_mps = ws.right_speed_mps;
-            s.duty_left = s_motors.last_left_duty() * static_cast<float>(static_cast<int8_t>(s_motors.applied_left_dir()) == -1 ? -1 : 1);
-            s.duty_right = s_motors.last_right_duty() * static_cast<float>(static_cast<int8_t>(s_motors.applied_right_dir()) == -1 ? -1 : 1);
-            s.target_left_mps = cmd.left_v / tuning::motor_rail_volts;   // commanded duty (open loop)
-            s.target_right_mps = cmd.right_v / tuning::motor_rail_volts;
-            s.yaw_rad = imu.yaw_rad;
+            s.duty_left = out.left_duty01;
+            s.duty_right = out.right_duty01;
+            s.target_left_mps = volts / tuning::motor_rail_volts;   // commanded duty (open loop)
+            s.target_right_mps = volts / tuning::motor_rail_volts;
             s.exec_us = static_cast<uint32_t>(s_clock.now_us() - now_us);
             s.period_us = static_cast<uint32_t>(period_us);
-            s.mode = static_cast<uint8_t>(cmd.ph);
-            s.flags = static_cast<uint8_t>((out.dir_pending_left ? 1u : 0u) | (out.dir_pending_right ? 2u : 0u) |
-                                           (out.dir_timeout_fault ? 4u : 0u) | (sink > 1e30f ? 8u : 0u));
+            s.mode = static_cast<uint8_t>(ph);
             (void)s_ch_ctrl.push(now_us, core::telem_record_type::ctrl_snapshot, &s, sizeof(s));
         }
 
@@ -437,9 +376,6 @@ void sensor_io_task(void*) {
     uint64_t prev_us = s_clock.now_us();
     uint64_t last_btn_us = 0ull;
     uint8_t last_buttons = 0xFFu;
-    uint32_t sonar_seen_seq[k_sonars]{};
-    uint64_t sonar_last_ts[k_sonars]{};
-    uint32_t sonar_step_max_us = 0u;
     loop_window win{};
     win.window_start_us = prev_us;
 
@@ -473,48 +409,29 @@ void sensor_io_task(void*) {
             stby_applied = want;
         }
 
-        // Task buttons at 50 Hz, as the ui driver will; only the I2C load matters here.
+        // Touch button 2 (B7) at 50 Hz: a press (released -> touched edge) starts the sequence.
+        // Every raw change is reported so the touched level (pins::mcp_btn_active_high) can be checked.
         if (now_us - last_btn_us >= timing::btn_poll_period_us) {
             last_btn_us = now_us;
-            uint8_t gpiob = 0xFFu;
+            uint8_t gpiob = 0u;
             if (s_i2c.read_reg(pins::mcp23017_addr, k_mcp_gpiob_reg, &gpiob, 1u)) {
-                const uint8_t buttons = gpiob & (pins::mcp_btn_task1_bit | pins::mcp_btn_task2_bit);
-                if (buttons != last_buttons) {
-                    if (last_buttons != 0xFFu) (void)s_ch_io.push_text(now_us, "task button changed");
-                    last_buttons = buttons;
+                const uint8_t raw = gpiob & (pins::mcp_btn_task1_bit | pins::mcp_btn_task2_bit);
+                const uint8_t touched = pins::mcp_btn_active_high ? raw : static_cast<uint8_t>(~raw & (pins::mcp_btn_task1_bit | pins::mcp_btn_task2_bit));
+                if (raw != last_buttons) {  // first read too: shows the idle (untouched) level
+                    char msg[48];
+                    std::snprintf(msg, sizeof(msg), "%s raw B6 %u B7 %u", last_buttons == 0xFFu ? "buttons idle" : "buttons", (raw & pins::mcp_btn_task1_bit) ? 1u : 0u,
+                                  (raw & pins::mcp_btn_task2_bit) ? 1u : 0u);
+                    (void)s_ch_io.push_text(now_us, msg);
+                    ESP_LOGI(k_tag, "%s", msg);
+                    const bool was_touched = pins::mcp_btn_active_high ? (last_buttons & pins::mcp_btn_task2_bit) != 0u
+                                                                       : (last_buttons & pins::mcp_btn_task2_bit) == 0u;
+                    if (last_buttons != 0xFFu && !was_touched && (touched & pins::mcp_btn_task2_bit) != 0u) {
+                        s_start_request.store(true);
+                        (void)s_ch_io.push_text(now_us, "touch button 2 pressed");
+                    }
                 }
+                last_buttons = raw;
             }
-        }
-
-        const uint64_t s0 = s_clock.now_us();
-        s_sonars.step(now_us);
-        const uint32_t step_us = static_cast<uint32_t>(s_clock.now_us() - s0);
-        if (step_us > sonar_step_max_us) sonar_step_max_us = step_us;
-        win.note_extra_max(step_us);
-        for (uint8_t id = 0u; id < k_sonars; ++id) {
-            const core::sonar_sample smp = s_sonars.latest(id);
-            if (smp.seq == sonar_seen_seq[id]) continue;
-            sonar_seen_seq[id] = smp.seq;
-            ++win.items;
-            win.note_age(age_of(now_us, smp.timestamp_us));
-            core::telem_sonar_sample rec{};
-            rec.sensor_id = id;
-            rec.status = static_cast<uint8_t>(smp.status);
-            rec.no_echo = smp.no_echo ? 1u : 0u;
-            rec.stuck = smp.stuck ? 1u : 0u;
-            rec.range_m = smp.range_m;
-            rec.seq = smp.seq;
-            rec.interval_us = (sonar_last_ts[id] > 0ull && smp.timestamp_us > sonar_last_ts[id])
-                                  ? static_cast<uint32_t>(smp.timestamp_us - sonar_last_ts[id])
-                                  : 0u;
-            rec.age_us = clamp_u32(age_of(now_us, smp.timestamp_us));
-            rec.step_max_us = sonar_step_max_us;
-            const drivers::sonar_array_driver::ping_debug dbg = s_sonars.debug_info(id);
-            rec.rise_delay_us = dbg.rise_delay_us;
-            rec.ping_gap_us = dbg.ping_gap_us;
-            sonar_last_ts[id] = smp.timestamp_us;
-            sonar_step_max_us = 0u;
-            (void)s_ch_io.push(now_us, core::telem_record_type::sonar_sample, &rec, sizeof(rec));
         }
 
         s_expander.step(now_us);
@@ -522,175 +439,7 @@ void sensor_io_task(void*) {
         win.record(period_us, k_io_wait_ms * 1000ull, k_io_late_us, s_clock.now_us() - now_us, true);
         if (win.due(now_us)) {
             push_health(s_ch_io, now_us, s_expander.health());
-            for (uint8_t id = 0u; id < k_sonars; ++id) {
-                push_health(s_ch_io, now_us, s_sonars.health(id));
-            }
             win.publish(now_us, s_ch_io);
-        }
-    }
-}
-
-// ---------------------------------------------------------------- IMU (core 0)
-void imu_task(void*) {
-    // UART initialised here so its interrupt is allocated on core 0.
-    const bool ok = s_imu_uart.init(pins::imu_uart_port, pins::imu_uart_rx_gpio, pins::imu_uart_tx_gpio,
-                                    static_cast<int>(pins::imu_uart_baud), k_imu_uart_rx_bytes, true) &&
-                    s_imu.init(&s_imu_uart, &s_imu_mbox);
-    if (!ok) {
-        (void)s_ch_imu.push_text(s_clock.now_us(), "IMU init FAILED: task stopped");
-        vTaskDelete(nullptr);
-        return;
-    }
-    s_imu.set_calibration(0.0f, 0.0f, 1.0f);
-    s_imu_uart.flush();
-
-    TickType_t wake = xTaskGetTickCount();
-    uint64_t prev_us = s_clock.now_us();
-    uint32_t last_seq = 0u;
-    uint64_t last_ts = 0ull;
-    loop_window win{};
-    win.window_start_us = prev_us;
-
-    for (;;) {
-        (void)xTaskDelayUntil(&wake, ticks_at_least_one(k_imu_period_ms));
-        const uint64_t now_us = s_clock.now_us();
-        const uint64_t period_us = now_us - prev_us;
-        prev_us = now_us;
-
-        s_imu.step(now_us);
-        const core::imu_sample smp = s_imu.latest();
-        if (smp.seq != last_seq) {
-            last_seq = smp.seq;
-            ++win.items;
-            win.note_age(age_of(now_us, smp.timestamp_us));
-            if (last_ts > 0ull && smp.timestamp_us > last_ts) win.note_extra_max(smp.timestamp_us - last_ts);
-            last_ts = smp.timestamp_us;
-        }
-
-        win.record(period_us, k_imu_period_ms * 1000ull, k_imu_late_us, s_clock.now_us() - now_us);
-        if (win.due(now_us)) {
-            push_health(s_ch_imu, now_us, s_imu.health());
-            win.publish(now_us, s_ch_imu);
-        }
-    }
-}
-
-// ---------------------------------------------------------------- LIDAR (core 0)
-void lidar_task(void*) {
-    const bool ok = s_lidar_pwm.init(pins::ledc_ch_lidar_motor, pins::lidar_motor_pwm_gpio,
-                                     pins::lidar_motor_pwm_freq_hz, pins::pwm_resolution_bits, false) &&
-                    s_lidar_uart.init(pins::lidar_uart_port, pins::lidar_uart_rx_gpio, pins::lidar_uart_tx_gpio,
-                                      static_cast<int>(pins::lidar_uart_baud), k_lidar_uart_rx_bytes, true) &&
-                    s_lidar.init(&s_lidar_uart, &s_lidar_pwm, &s_sectors, nullptr);
-    if (!ok) {
-        s_lidar_pwm.force_low_immediate();
-        (void)s_ch_lidar.push_text(s_clock.now_us(), "LIDAR init FAILED: task stopped");
-        vTaskDelete(nullptr);
-        return;
-    }
-    s_lidar.set_angle_calib(geometry::lidar_pose.yaw_rad, geometry::lidar_direction_sign);
-    s_lidar_uart.flush();
-
-    TickType_t wake = xTaskGetTickCount();
-    uint64_t prev_us = s_clock.now_us();
-    uint64_t last_sector_end_us = 0ull;
-    loop_window win{};
-    win.window_start_us = prev_us;
-
-    for (;;) {
-        (void)xTaskDelayUntil(&wake, ticks_at_least_one(k_lidar_period_ms));
-        const uint64_t now_us = s_clock.now_us();
-        const uint64_t period_us = now_us - prev_us;
-        prev_us = now_us;
-
-        s_lidar.step(now_us);
-        const uint64_t end_us = s_lidar.latest().end_time_us;
-        if (end_us != last_sector_end_us) {
-            last_sector_end_us = end_us;
-            ++win.items;
-        }
-
-        win.record(period_us, k_lidar_period_ms * 1000ull, k_lidar_late_us, s_clock.now_us() - now_us);
-        if (win.due(now_us)) {
-            win.extra = static_cast<uint32_t>(std::lround(s_lidar.current_rpm() * 10.0f));
-            push_health(s_ch_lidar, now_us, s_lidar.health());
-            win.publish(now_us, s_ch_lidar);
-        }
-    }
-}
-
-// ---------------------------------------------------------------- PERCEPT (core 0)
-void percept_task(void*) {
-    TickType_t wake = xTaskGetTickCount();
-    uint64_t prev_us = s_clock.now_us();
-    uint64_t last_plan_us = prev_us;
-    uint32_t obs_seq = 0u;
-    float sink = 1.0f;
-    loop_window win{};
-    win.window_start_us = prev_us;
-
-    for (;;) {
-        (void)xTaskDelayUntil(&wake, ticks_at_least_one(k_percept_period_ms));
-        const uint64_t now_us = s_clock.now_us();
-        const uint64_t period_us = now_us - prev_us;
-        prev_us = now_us;
-
-        const core::lidar_sector* sec = nullptr;
-        if (s_sectors.acquire_read(sec) && sec != nullptr) {
-            ++win.items;
-            win.note_age(age_of(now_us, sec->end_time_us));
-            sink = busy_work(s_clock.now_us() + k_percept_sector_work_us, sink);  // FAKE deskew + occupancy
-
-            core::obstacle_summary obs{};
-            obs.timestamp_us = sec->end_time_us;  // the data's age, not when PERCEPT finished
-            obs.seq = ++obs_seq;
-            obs.status = core::sample_status::ok;
-            obs.min_front_range_m = tuning::lidar_max_range_m;
-            for (uint16_t i = 0u; i < sec->point_count; ++i) {
-                if (sec->range_m[i] > 0.0f && sec->range_m[i] < obs.min_front_range_m) {
-                    obs.min_front_range_m = sec->range_m[i];
-                }
-            }
-            s_obs_mbox.write(obs);
-        }
-
-        if (now_us - last_plan_us >= k_percept_plan_period_us) {
-            last_plan_us = now_us;
-            ++win.extra;
-            sink = busy_work(s_clock.now_us() + k_percept_plan_work_us, sink);  // FAKE bounded A*
-        }
-
-        win.record(period_us, k_percept_period_ms * 1000ull, k_percept_late_us, s_clock.now_us() - now_us);
-        if (win.due(now_us)) {
-            if (sink > 1e30f) (void)s_ch_percept.push_text(now_us, "sink");  // keeps the busy work alive
-            win.publish(now_us, s_ch_percept);
-        }
-    }
-}
-
-// ---------------------------------------------------------------- MISSION (core 0)
-void mission_task(void*) {
-    TickType_t wake = xTaskGetTickCount();
-    uint64_t prev_us = s_clock.now_us();
-    float sink = 1.0f;
-    loop_window win{};
-    win.window_start_us = prev_us;
-
-    for (;;) {
-        (void)xTaskDelayUntil(&wake, ticks_at_least_one(k_mission_period_ms));
-        const uint64_t now_us = s_clock.now_us();
-        const uint64_t period_us = now_us - prev_us;
-        prev_us = now_us;
-        ++win.items;
-
-        core::obstacle_summary obs{};
-        if (s_obs_mbox.read(obs)) win.note_age(age_of(now_us, obs.timestamp_us));
-        sink = busy_work(s_clock.now_us() + k_mission_work_us, sink);  // FAKE mission state machine
-
-        win.record(period_us, k_mission_period_ms * 1000ull, k_mission_late_us, s_clock.now_us() - now_us);
-        if (win.due(now_us)) {
-            if (sink > 1e30f) (void)s_ch_mission.push_text(now_us, "sink");
-            win.publish(now_us, s_ch_mission);
         }
     }
 }
@@ -699,12 +448,7 @@ void mission_task(void*) {
 const char* source_name(uint8_t id) {
     switch (static_cast<core::task_id>(id)) {
         case core::task_id::task_ctrl: return "CTRL";
-        case core::task_id::task_supervisor: return "SUPER";
         case core::task_id::task_sensor_io: return "IO";
-        case core::task_id::task_imu: return "IMU";
-        case core::task_id::task_lidar: return "LIDAR";
-        case core::task_id::task_percept: return "PERCEPT";
-        case core::task_id::task_mission: return "MISSION";
         case core::task_id::task_telem: return "TELEM";
         default: return "?";
     }
@@ -712,231 +456,32 @@ const char* source_name(uint8_t id) {
 
 const char* device_name(uint8_t id) {
     switch (static_cast<core::device_id>(id)) {
-        case core::device_id::dev_lidar: return "lidar";
-        case core::device_id::dev_imu: return "imu";
         case core::device_id::dev_motors: return "motors";
         case core::device_id::dev_encoders: return "encoders";
         case core::device_id::dev_expander: return "expander";
-        case core::device_id::dev_sonar_f: return "sonar F";
-        case core::device_id::dev_sonar_fl: return "sonar FL";
-        case core::device_id::dev_sonar_fr: return "sonar FR";
-        case core::device_id::dev_sonar_l: return "sonar L";
-        case core::device_id::dev_sonar_r: return "sonar R";
         default: return "device";
     }
 }
 
-// ---- schedule (what each task was designed for) and the pass/fail table ----
-// A task is BAD if, after the warm-up, its wake-to-wake period ever went over its limit.
-struct task_sched {
-    core::task_id id;
-    const char* name;
-    int core_id;
-    uint32_t prio;
-    uint32_t design_us;
-    uint32_t limit_us;
-};
-constexpr task_sched k_sched[] = {
-    {core::task_id::task_ctrl, "CTRL", timing::core_ctrl, timing::prio_ctrl, k_ctrl_period_ms * 1000u,
-     static_cast<uint32_t>(k_ctrl_late_us)},
-    {core::task_id::task_sensor_io, "IO", timing::core_io_and_mission, timing::prio_sensor_io, k_io_wait_ms * 1000u,
-     static_cast<uint32_t>(k_io_late_us)},
-    {core::task_id::task_imu, "IMU", timing::core_io_and_mission, timing::prio_imu, k_imu_period_ms * 1000u,
-     static_cast<uint32_t>(k_imu_late_us)},
-    {core::task_id::task_lidar, "LIDAR", timing::core_io_and_mission, timing::prio_lidar, k_lidar_period_ms * 1000u,
-     static_cast<uint32_t>(k_lidar_late_us)},
-    {core::task_id::task_percept, "PERCEPT", timing::core_io_and_mission, timing::prio_percept,
-     k_percept_period_ms * 1000u, static_cast<uint32_t>(k_percept_late_us)},
-    {core::task_id::task_mission, "MISSION", timing::core_io_and_mission, timing::prio_mission,
-     k_mission_period_ms * 1000u, static_cast<uint32_t>(k_mission_late_us)},
-    {core::task_id::task_telem, "TELEM", timing::core_io_and_mission, timing::prio_telem,
-     static_cast<uint32_t>(timing::telem_frame_period_us), static_cast<uint32_t>(timing::telem_frame_period_us * 2u)},
-};
-
-constexpr const char* k_red = "\033[1;31m";
-constexpr const char* k_green = "\033[32m";
-constexpr const char* k_reset = "\033[0m";
-
-// Worst values after the warm-up, per task, kept by TELEM from the loop_stats records it forwards.
-struct since_start {
-    bool seen = false;
-    uint32_t max_exec_us = 0u;
-    uint32_t max_period_us = 0u;
-    uint32_t max_age_us = 0u;
-    uint32_t max_extra = 0u;
-    uint32_t late_total = 0u;
-    uint32_t last_items = 0u;
-    uint32_t last_extra = 0u;
-    uint32_t last_period_us = 0u;  // worst period in the latest window ("NOW")
-    uint32_t min_stack = 0xFFFFFFFFu;
-};
-since_start s_since[8];
-core::telem_cpu_stats s_cpu_last{};
-bool s_cpu_valid = false;
-uint32_t s_cpu_min_idle_permille[2] = {1000u, 1000u};
-uint32_t s_ctrl_wake_worst_us = 0u;  // after warm-up
-uint32_t s_ctrl_isr_worst_us = 0u;
-uint8_t s_dev_state[16]{};   // latest health state by device_id
-float s_sonar_last_m[k_sonars]{};
-bool s_sonar_echo[k_sonars]{};
-
-bool task_bad(const task_sched& t) {
-    const since_start& s = s_since[static_cast<uint8_t>(t.id)];
-    return s.seen && (s.late_total > 0u || s.max_period_us > t.limit_us);
-}
-
-void print_ms(uint32_t us) { std::printf("%6.1f ms", static_cast<double>(us) / 1000.0); }
-
-// Data age limits from timing.h: how old an input may be when the task that uses it reads it.
-bool ages_bad() {
-    const since_start& c = s_since[static_cast<uint8_t>(core::task_id::task_ctrl)];
-    return c.max_age_us > timing::stale_imu_us || c.max_extra > timing::stale_obstacle_summary_us;
-}
-
-void print_table(uint64_t up_us) {
-    std::printf("\n---- TIMING  t=%" PRIu32 " s  (worst since the %u s warm-up) ----\n",
-                static_cast<uint32_t>(up_us / 1000000ull), static_cast<unsigned>(k_warmup_us / 1000000ull));
-    std::printf("TASK     CORE PRIO   DESIGN       NOW     WORST      LIMIT   LATE     EXEC    CPU  STATUS\n");
-    for (const task_sched& t : k_sched) {
-        const uint8_t id = static_cast<uint8_t>(t.id);
-        const since_start& s = s_since[id];
-        if (!s.seen) {
-            std::printf("%-8s  %d   %2" PRIu32 "   (no data yet)\n", t.name, t.core_id, t.prio);
-            continue;
-        }
-        const bool bad = task_bad(t);
-        std::printf("%s%-8s  %d   %2" PRIu32 " ", bad ? k_red : "", t.name, t.core_id, t.prio);
-        print_ms(t.design_us);
-        std::printf(" ");
-        print_ms(s.last_period_us);
-        std::printf(" ");
-        print_ms(s.max_period_us);
-        std::printf(" ");
-        print_ms(t.limit_us);
-        std::printf(" %5" PRIu32 " ", s.late_total);
-        print_ms(s.max_exec_us);
-        const uint32_t cpu = s_cpu_valid ? s_cpu_last.task_permille[id] : 0u;
-        std::printf(" %3" PRIu32 ".%" PRIu32 "%%  %s%s%s\n", cpu / 10u, cpu % 10u, bad ? "" : k_green,
-                    bad ? "BAD" : "OK", k_reset);
-    }
-    if (s_cpu_valid) {
-        const bool cpu_bad = s_cpu_min_idle_permille[0] < 200u || s_cpu_min_idle_permille[1] < 200u;
-        std::printf("%sCPU idle  core0 %" PRIu32 "%% (min %" PRIu32 "%%)  core1 %" PRIu32 "%% (min %" PRIu32
-                    "%%)  %s%s\n",
-                    cpu_bad ? k_red : "", static_cast<uint32_t>(s_cpu_last.idle_permille[0]) / 10u,
-                    s_cpu_min_idle_permille[0] / 10u, static_cast<uint32_t>(s_cpu_last.idle_permille[1]) / 10u,
-                    s_cpu_min_idle_permille[1] / 10u, cpu_bad ? "LOW" : "OK", k_reset);
-    }
-    if (s_cpu_valid) {
-        const bool wake_bad = s_ctrl_wake_worst_us > timing::ctrl_jitter_target_us ||
-                              s_ctrl_isr_worst_us > timing::ctrl_jitter_target_us || s_cpu_last.ctrl_overruns != 0u ||
-                              s_cpu_last.ctrl_timer_misses != 0u || s_cpu_last.psram_stack_mask != 0u;
-        std::printf("%sCTRL WAKE isr late worst %" PRIu32 " us  isr->task now %" PRIu32 " us worst %" PRIu32
-                    " us (limit %u)  overruns %" PRIu32 "  misses %" PRIu32 "  psram stacks 0x%x  %s%s\n",
-                    wake_bad ? k_red : "", s_ctrl_isr_worst_us, s_cpu_last.ctrl_wake_max_us, s_ctrl_wake_worst_us,
-                    static_cast<unsigned>(timing::ctrl_jitter_target_us), s_cpu_last.ctrl_overruns,
-                    s_cpu_last.ctrl_timer_misses, static_cast<unsigned>(s_cpu_last.psram_stack_mask),
-                    wake_bad ? "BAD" : "OK", k_reset);
-    }
-    const since_start& c = s_since[static_cast<uint8_t>(core::task_id::task_ctrl)];
-    const since_start& io = s_since[static_cast<uint8_t>(core::task_id::task_sensor_io)];
-    const bool age_bad = ages_bad();
-    std::printf("%sDATA AGE  imu->CTRL %" PRIu32 " ms (limit %u)  lidar->CTRL %" PRIu32 " ms (limit %u)  sonar %"
-                PRIu32 " ms  %s%s\n",
-                age_bad ? k_red : "", c.max_age_us / 1000u, static_cast<unsigned>(timing::stale_imu_us / 1000u),
-                c.max_extra / 1000u, static_cast<unsigned>(timing::stale_obstacle_summary_us / 1000u),
-                io.max_age_us / 1000u, age_bad ? "BAD" : "OK", k_reset);
-
-    // Readings, one line: enough to see every sensor is alive.
-    const since_start& imu = s_since[static_cast<uint8_t>(core::task_id::task_imu)];
-    const since_start& lid = s_since[static_cast<uint8_t>(core::task_id::task_lidar)];
-    std::printf("SENSORS   imu %" PRIu32 "/s  lidar %" PRIu32 ".%" PRIu32 " rpm %" PRIu32 " sectors/s  sonar",
-                imu.last_items, lid.last_extra / 10u, lid.last_extra % 10u, lid.last_items);
-    static constexpr const char* k_names[k_sonars] = {"F", "FL", "FR", "L", "R"};
-    for (size_t i = 0u; i < k_sonars; ++i) {
-        if (s_sonar_echo[i]) {
-            std::printf(" %s %.2f", k_names[i], static_cast<double>(s_sonar_last_m[i]));
-        } else {
-            std::printf(" %s --", k_names[i]);
-        }
-    }
-    std::printf("\n");
-    bool any_dev = false;
-    for (uint8_t d = 0u; d < 16u; ++d) {
-        if (s_dev_state[d] == 0u) continue;
-        if (!any_dev) std::printf("%sDEVICES  ", k_red);
-        any_dev = true;
-        std::printf(" %s %s", device_name(d), s_dev_state[d] == 1u ? "DEGRADED" : "FAILED");
-    }
-    if (any_dev) std::printf("%s\n", k_reset);
-}
-
-// One line for the WiFi build: the full table is in tools/telem_rx.py.
-void print_verdict(uint64_t up_us) {
-    std::printf("t=%" PRIu32 " s  ", static_cast<uint32_t>(up_us / 1000000ull));
-    bool all_ok = true;
-    for (const task_sched& t : k_sched) {
-        if (task_bad(t)) {
-            if (all_ok) std::printf("%sLATE:", k_red);
-            all_ok = false;
-            std::printf(" %s", t.name);
-        }
-    }
-    if (all_ok) {
-        std::printf("%sall tasks on schedule%s", k_green, k_reset);
-    } else {
-        std::printf("%s", k_reset);
-    }
-    std::printf("  (table in telem_rx.py)\n");
-}
-
-// Folds each record into the stats above; prints only rare events (text messages).
-void note_record(const core::log_record& rec, bool warm) {
+// UART copy of the slow records, so the bench is readable with no PC tool too.
+void print_record(const core::log_record& rec) {
     switch (static_cast<core::telem_record_type>(rec.record_type)) {
         case core::telem_record_type::loop_stats: {
             core::telem_loop_stats st{};
             std::memcpy(&st, rec.payload, sizeof(st));
-            if (rec.source_id >= 8u) break;
-            since_start& s = s_since[rec.source_id];
-            s.last_items = st.items;
-            s.last_extra = st.extra;
-            s.last_period_us = st.max_period_us;
-            if (!warm) break;
-            s.seen = true;
-            if (st.max_exec_us > s.max_exec_us) s.max_exec_us = st.max_exec_us;
-            if (st.max_period_us > s.max_period_us) s.max_period_us = st.max_period_us;
-            if (st.max_age_us > s.max_age_us) s.max_age_us = st.max_age_us;
-            if (st.extra > s.max_extra) s.max_extra = st.extra;
-            s.late_total += st.late_count;
-            if (st.stack_free_bytes < s.min_stack) s.min_stack = st.stack_free_bytes;
-            break;
-        }
-        case core::telem_record_type::cpu_stats: {
-            std::memcpy(&s_cpu_last, rec.payload, sizeof(s_cpu_last));
-            s_cpu_valid = true;
-            if (!warm) break;
-            if (s_cpu_last.ctrl_wake_max_us > s_ctrl_wake_worst_us) s_ctrl_wake_worst_us = s_cpu_last.ctrl_wake_max_us;
-            if (s_cpu_last.ctrl_isr_late_max_us > s_ctrl_isr_worst_us) s_ctrl_isr_worst_us = s_cpu_last.ctrl_isr_late_max_us;
-            for (int k = 0; k < 2; ++k) {
-                if (s_cpu_last.idle_permille[k] < s_cpu_min_idle_permille[k]) {
-                    s_cpu_min_idle_permille[k] = s_cpu_last.idle_permille[k];
-                }
-            }
-            break;
-        }
-        case core::telem_record_type::sonar_sample: {
-            core::telem_sonar_sample smp{};
-            std::memcpy(&smp, rec.payload, sizeof(smp));
-            if (smp.sensor_id < k_sonars) {
-                s_sonar_echo[smp.sensor_id] = smp.no_echo == 0u && smp.status == 0u;
-                s_sonar_last_m[smp.sensor_id] = smp.range_m;
+            if (st.late_count != 0u || st.ring_dropped != 0u) {  // quiet unless something is wrong
+                std::printf("%-5s late %" PRIu32 "  dropped %" PRIu32 "  exec max %" PRIu32 " us\n",
+                            source_name(rec.source_id), st.late_count, st.ring_dropped, st.max_exec_us);
             }
             break;
         }
         case core::telem_record_type::device_health: {
             core::telem_device_health h{};
             std::memcpy(&h, rec.payload, sizeof(h));
-            if (h.dev_id < 16u) s_dev_state[h.dev_id] = h.state;
+            if (h.state != 0u || h.error_count != 0u) {
+                std::printf("  %s %s errors %" PRIu32 " drops %" PRIu32 "\n", device_name(h.dev_id),
+                            h.state == 1u ? "DEGRADED" : "FAILED", h.error_count, h.drop_count);
+            }
             break;
         }
         case core::telem_record_type::text:
@@ -947,72 +492,14 @@ void note_record(const core::log_record& rec, bool warm) {
     }
 }
 
-// CPU share per task from FreeRTOS run-time stats (1 us counter), over one stats window.
-// Read one task at a time with vTaskGetInfo: each call holds the FreeRTOS kernel lock for ~1 us.
-// Do NOT use uxTaskGetSystemState here: it holds the kernel lock across every task (~0.1-0.2 ms with the WiFi
-// tasks), and core 1's tick interrupt spins on that same lock with interrupts masked, so the CTRL GPTimer
-// interrupt waited behind it. That was the occasional 5.1-5.2 ms CTRL period.
-uint32_t s_prev_task_rt[8]{};
-uint32_t s_prev_idle_rt[2]{};
-bool s_cpu_have_prev = false;
-
-uint32_t task_runtime_us(TaskHandle_t h) {
-    TaskStatus_t st{};
-    vTaskGetInfo(h, &st, pdFALSE, eRunning);  // eRunning: skip the state lookup, no stack scan
-    return static_cast<uint32_t>(st.ulRunTimeCounter);
-}
-
-bool sample_cpu(uint32_t window_us, core::telem_cpu_stats& out) {
-    if (window_us == 0u) return false;
-    out = core::telem_cpu_stats{};
-    out.window_us = window_us;
-    auto to_pm = [window_us](uint32_t us) {
-        const uint64_t pm = (static_cast<uint64_t>(us) * 1000ull + window_us / 2u) / window_us;
-        return static_cast<uint16_t>(pm > 1000ull ? 1000u : pm);
-    };
-    uint32_t busy_us[2] = {0u, 0u};  // our tasks, per core
-    for (int id = 0; id < 8; ++id) {
-        if (s_task_handles[id] == nullptr) continue;
-        const uint32_t rt = task_runtime_us(s_task_handles[id]);
-        const uint32_t used_us = rt - s_prev_task_rt[id];
-        s_prev_task_rt[id] = rt;
-        out.task_permille[id] = to_pm(used_us);
-        busy_us[(xTaskGetCoreID(s_task_handles[id]) == 1) ? 1 : 0] += used_us;
-    }
-    for (int c = 0; c < 2; ++c) {
-        const uint32_t rt = static_cast<uint32_t>(ulTaskGetIdleRunTimeCounterForCore(c));
-        const uint32_t idle_us = rt - s_prev_idle_rt[c];
-        s_prev_idle_rt[c] = rt;
-        out.idle_permille[c] = to_pm(idle_us);
-        // Everything else that ran on this core (WiFi, lwIP, esp_timer, ipc, unpinned tasks) = the rest.
-        const uint32_t known_us = idle_us + busy_us[c];
-        out.other_permille[c] = to_pm(known_us < window_us ? window_us - known_us : 0u);
-    }
-    out.ctrl_wake_max_us = s_ctrl_wake_max_us.exchange(0u);
-    out.ctrl_isr_late_max_us = s_ctrl_isr_late_max_us.exchange(0u);
-    out.ctrl_overruns = s_ctrl_overruns.load();
-    out.ctrl_timer_misses = s_ctrl_timer_misses.load();
-    for (int id = 0; id < 8; ++id) {
-        if (s_task_handles[id] != nullptr && esp_ptr_external_ram(xTaskGetStackStart(s_task_handles[id]))) {
-            out.psram_stack_mask = static_cast<uint16_t>(out.psram_stack_mask | (1u << id));
-        }
-    }
-    const bool have_prev = s_cpu_have_prev;
-    s_cpu_have_prev = true;
-    return have_prev;
-}
-
 void telem_task(void*) {
     core::telem_frame_builder frame;
     uint32_t frame_seq = 0u;
     TickType_t wake = xTaskGetTickCount();
-    const uint64_t boot_us = s_clock.now_us();
-    uint64_t prev_us = boot_us;
+    uint64_t prev_us = s_clock.now_us();
+    uint64_t last_link_print_us = 0ull;
     loop_window win{};
     win.window_start_us = prev_us;
-    uint32_t windows = 0u;
-    core::telem_cpu_stats cpu{};
-    (void)sample_cpu(1u, cpu);  // baseline
 
     for (;;) {
         (void)xTaskDelayUntil(&wake, ticks_at_least_one(static_cast<uint32_t>(timing::telem_frame_period_us / 1000ull)));
@@ -1034,8 +521,7 @@ void telem_task(void*) {
                 core::log_record rec{};
                 if (!ch->pop(rec)) continue;
                 any = true;
-                ++win.items;
-                note_record(rec, rec.timestamp_us >= k_warmup_us);
+                print_record(rec);
                 if (!sending) continue;
                 if (frame.full()) {
                     const size_t len = frame.finish();
@@ -1051,30 +537,17 @@ void telem_task(void*) {
             ++frame_seq;
         }
 
+        if (s_link_ok && now_us - last_link_print_us >= 5000000ull) {
+            last_link_print_us = now_us;
+            std::printf("wifi: %s\n", s_link.peer_ready() ? "PC connected (logging)"
+                                                         : (s_link.has_ip() ? "waiting for telem_rx.py" : "joining"));
+        }
+
         win.record(period_us, timing::telem_frame_period_us, timing::telem_frame_period_us * 2ull,
                    s_clock.now_us() - now_us);
         if (win.due(now_us)) {
-            const uint32_t window_us = static_cast<uint32_t>(now_us - win.window_start_us);
-            if (sample_cpu(window_us, cpu)) {
-                (void)s_ch_telem.push(now_us, core::telem_record_type::cpu_stats, &cpu, sizeof(cpu));
-            }
-            const hal::udp_link_stats ls = s_link.stats();
-            core::telem_loop_stats st = win.stats(s_ch_telem);
-            st.rssi_dbm = ls.rssi_dbm;
-            st.frames_sent = ls.frames_sent;
-            st.send_fail = ls.send_fail;
-            (void)s_ch_telem.push(now_us, core::telem_record_type::loop_stats, &st, sizeof(st));
             win = loop_window{};
             win.window_start_us = now_us;
-            if (++windows % k_report_every_windows == 0u) {
-                if (now_us < k_warmup_us) {
-                    std::printf("warming up (%u s)...\n", static_cast<unsigned>(k_warmup_us / 1000000ull));
-                } else if (sending) {
-                    print_verdict(now_us - boot_us);  // PC has the full table: keep the UART quiet
-                } else {
-                    print_table(now_us - boot_us);
-                }
-            }
         }
         std::fflush(stdout);
     }
@@ -1102,39 +575,17 @@ bool init_hardware() {
         s_pcnt_left.init(pins::pcnt_unit_left, pins::enc_left_a_gpio, pins::enc_left_b_gpio, k_glitch_filter_ns) &&
         s_pcnt_right.init(pins::pcnt_unit_right, pins::enc_right_a_gpio, pins::enc_right_b_gpio, k_glitch_filter_ns);
 
-    // Echo pins in sonar id order (geometry::sonar_poses): F, FL, FR, L, R.
-    static constexpr int k_echo_gpio[k_sonars] = {pins::sonar_echo_front_gpio, pins::sonar_echo_fl_gpio,
-                                                  pins::sonar_echo_fr_gpio, pins::sonar_echo_left_gpio,
-                                                  pins::sonar_echo_right_gpio};
-    bool echo_ok = true;
-    perabot::hal::edge_timer* echo_ptrs[k_sonars]{};
-    for (size_t i = 0u; i < k_sonars; ++i) {
-        echo_ok = s_echo[i].init_capture(static_cast<int>(i), k_echo_gpio[i], true) && echo_ok;
-        echo_ptrs[i] = &s_echo[i];
-    }
-    // Driver default schedule = Trial 1 order F, L, R, F, FL, FR, >= 49 ms between any two pings.
-    const bool sonar_ok = exp_ok && echo_ok && s_sonars.init(&s_expander, echo_ptrs, nullptr);
-
     const bool motors_ok = pwm_ok && s_motors.init(&s_pwm_left, &s_pwm_right, &s_dir_req, &s_dir_applied);
     const bool enc_ok = pcnt_ok && s_encoders.init(&s_pcnt_left, &s_pcnt_right, nullptr);
     if (motors_ok) {
         s_motors.set_rail_voltage(tuning::motor_rail_volts);
-        s_motors.set_slew_limit(tuning::motor_slew_volts_per_s / tuning::motor_rail_volts);
+        s_motors.set_slew_limit(k_step_slew_duty_per_s);  // clean voltage steps
+        s_motors.set_deadband(0.0f, 0.0f);                // exact volts, even below stiction
     }
 
-    ESP_LOGI(k_tag, "init: abort=%d i2c=%d expander=%d pwm=%d pcnt=%d motors=%d encoders=%d sonar=%d", abort_ok,
-             i2c_ok, exp_ok, pwm_ok, pcnt_ok, motors_ok, enc_ok, sonar_ok);
-    return abort_ok && exp_ok && motors_ok && enc_ok && sonar_ok;
-}
-
-void create_task(TaskFunction_t fn, const char* name, size_t stack, uint32_t prio, int core_id, core::task_id id) {
-    TaskHandle_t h = nullptr;
-    if (xTaskCreatePinnedToCore(fn, name, stack, nullptr, prio, &h, core_id) != pdPASS) {
-        ESP_LOGE(k_tag, "task %s NOT created", name);
-        return;
-    }
-    s_task_handles[static_cast<uint8_t>(id)] = h;
-    if (id == core::task_id::task_sensor_io) s_sensor_io_handle = h;
+    ESP_LOGI(k_tag, "init: abort=%d i2c=%d expander=%d pwm=%d pcnt=%d motors=%d encoders=%d", abort_ok, i2c_ok,
+             exp_ok, pwm_ok, pcnt_ok, motors_ok, enc_ok);
+    return abort_ok && exp_ok && motors_ok && enc_ok;
 }
 
 }  // namespace
@@ -1142,13 +593,10 @@ void create_task(TaskFunction_t fn, const char* name, size_t stack, uint32_t pri
 extern "C" void app_main(void) {
     s_dir_req.set_critical_hooks(crit_enter, crit_exit, &s_mux);
     s_dir_applied.set_critical_hooks(crit_enter, crit_exit, &s_mux);
-    s_imu_mbox.set_critical_hooks(crit_enter, crit_exit, &s_mux);
-    s_obs_mbox.set_critical_hooks(crit_enter, crit_exit, &s_mux);
 
-    vTaskDelay(pdMS_TO_TICKS(500));  // BNO085 boot (RVC mode) before its UART is opened
+    vTaskDelay(pdMS_TO_TICKS(300));
     if (!init_hardware()) {
         s_motors.safe();
-        s_sonars.safe();
         s_expander.safe();
         ESP_LOGE(k_tag, "init failed: nothing will move. Check wiring and the line above.");
         return;
@@ -1156,34 +604,24 @@ extern "C" void app_main(void) {
 
     s_link_ok = s_link.init(k_ssid, k_password, tuning::telem_udp_port);
     if (s_link_ok) {
-        ESP_LOGI(k_tag, "DEBUG build: WiFi telemetry on. Run: python tools/telem_rx.py");
+        ESP_LOGI(k_tag, "DEBUG build: WiFi telemetry on. Run: python tools/telem_rx.py --no-plot");
     } else {
 #if defined(CONFIG_PERABOT_TELEM_WIFI)
-        ESP_LOGE(k_tag, "WiFi init failed (empty SSID in sdkconfig.wifi?). UART only.");
+        ESP_LOGE(k_tag, "WiFi init failed (empty SSID in sdkconfig.wifi?). UART summaries only.");
 #else
-        ESP_LOGI(k_tag, "competition build: radio not built in. UART only.");
+        ESP_LOGI(k_tag, "competition build: radio not built in. UART summaries only (no motor_fit.py data).");
 #endif
     }
-    ESP_LOGI(k_tag, "Trial 1 real-time bench: all tasks. Fake work: CTRL %u us, PERCEPT %u us/sector + %u us A* "
-             "every %u ms, MISSION %u us. Motion starts in 5 s. WHEELS OFF THE GROUND.",
-             static_cast<unsigned>(k_ctrl_work_us), static_cast<unsigned>(k_percept_sector_work_us),
-             static_cast<unsigned>(k_percept_plan_work_us), static_cast<unsigned>(k_percept_plan_period_us / 1000u),
-             static_cast<unsigned>(k_mission_work_us));
+    ESP_LOGI(k_tag, "Motor ID bench: %u steps %.1f..%.1f V at a %.1f V rail. Touch task button 2 (B7) to start.",
+             static_cast<unsigned>(k_run_count), static_cast<double>(k_test_volts[0]),
+             static_cast<double>(k_test_volts[k_level_count - 1u]), static_cast<double>(tuning::motor_rail_volts));
+    ESP_LOGI(k_tag, "Summary per run: rNN +V.VV  L <steady mm/s> <63%% rise ms>  R ...   (-1 ms = did not move)");
 
     // SENSOR_IO first so its handle exists before CTRL can notify it.
-    create_task(sensor_io_task, "SENSOR_IO", timing::stack_bytes_sensor_io, timing::prio_sensor_io,
-                timing::core_io_and_mission, core::task_id::task_sensor_io);
-    create_task(imu_task, "IMU", timing::stack_bytes_imu, timing::prio_imu, timing::core_io_and_mission,
-                core::task_id::task_imu);
-    create_task(lidar_task, "LIDAR", timing::stack_bytes_lidar, timing::prio_lidar, timing::core_io_and_mission,
-                core::task_id::task_lidar);
-    create_task(percept_task, "PERCEPT", timing::stack_bytes_percept, timing::prio_percept,
-                timing::core_io_and_mission, core::task_id::task_percept);
-    create_task(mission_task, "MISSION", timing::stack_bytes_mission, timing::prio_mission,
-                timing::core_io_and_mission, core::task_id::task_mission);
-    // Bench TELEM prints tables with printf: more stack than the real TELEM's timing::stack_bytes_telem.
-    create_task(telem_task, "TELEM", k_bench_telem_stack_bytes, timing::prio_telem, timing::core_io_and_mission,
-                core::task_id::task_telem);
-    create_task(ctrl_task, "CTRL", timing::stack_bytes_ctrl, timing::prio_ctrl, timing::core_ctrl,
-                core::task_id::task_ctrl);
+    (void)xTaskCreatePinnedToCore(sensor_io_task, "SENSOR_IO", timing::stack_bytes_sensor_io, nullptr,
+                                  timing::prio_sensor_io, &s_sensor_io_handle, timing::core_io_and_mission);
+    (void)xTaskCreatePinnedToCore(telem_task, "TELEM", timing::stack_bytes_telem, nullptr, timing::prio_telem,
+                                  nullptr, timing::core_io_and_mission);
+    (void)xTaskCreatePinnedToCore(ctrl_task, "CTRL", timing::stack_bytes_ctrl, nullptr, timing::prio_ctrl, nullptr,
+                                  timing::core_ctrl);
 }

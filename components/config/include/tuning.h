@@ -8,7 +8,8 @@ namespace perabot::config::tuning {
 // ---------------------------------------------------------------------------
 // Power rail, motor & LiDAR motor control parameters
 // ---------------------------------------------------------------------------
-inline constexpr float motor_rail_volts = 6.0f;
+// Regulated motor supply (VM) is 8 V (N20 motors are rated 6 V); duty = volts / motor_rail_volts.
+inline constexpr float motor_rail_volts = 8.0f;
 inline constexpr float max_motor_volts = 6.0f;
 inline constexpr float max_wheel_speed_mps = 0.70f;
 inline constexpr float dir_change_hysteresis = 0.05f;

@@ -90,8 +90,11 @@ inline constexpr uint8_t mcp_trig_right_bit = (1u << 4);  // A4
 inline constexpr uint8_t mcp_stby_bit = (1u << 5);        // A5 (TB6612 STBY, 10k pull-down)
 inline constexpr uint8_t mcp_port_a_unused_mask = (1u << 6) | (1u << 7);
 
-inline constexpr uint8_t mcp_btn_task1_bit = (1u << 0);   // B0 (input to GND, pull-up)
-inline constexpr uint8_t mcp_btn_task2_bit = (1u << 1);   // B1 (input to GND, pull-up)
+// Task buttons are capacitive touch modules (TTP223-style, push-pull output), not push buttons.
+inline constexpr uint8_t mcp_btn_task1_bit = (1u << 6);   // B6 touch button 1
+inline constexpr uint8_t mcp_btn_task2_bit = (1u << 7);   // B7 touch button 2
+inline constexpr bool mcp_btn_active_high = true;         // TTP223 default: output HIGH while touched
+inline constexpr uint8_t mcp_port_b_unused_mask = (1u << 0) | (1u << 1);  // B0/B1 free (old push buttons)
 inline constexpr uint8_t mcp_ain1_bit = (1u << 2);        // B2 TB6612 AIN1 (right motor, see above)
 inline constexpr uint8_t mcp_ain2_bit = (1u << 3);        // B3 TB6612 AIN2
 inline constexpr uint8_t mcp_bin1_bit = (1u << 4);        // B4 TB6612 BIN1 (left motor)

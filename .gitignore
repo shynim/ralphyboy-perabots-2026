@@ -3,3 +3,4 @@ build_debug/
 sdkconfig.wifi
 telem_logs/
 apps/*/partitions.csv
+refs/
