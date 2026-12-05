@@ -95,8 +95,8 @@ size_t scan_assembler::assemble_sector(const core::lidar_sector& sector,
         pt.y_robot_m = 0.0f;
         pt.valid = false;
 
-        // Bit 0x80 marks invalid/no-return in LDS02RR-style decoded flags.
-        const bool flag_invalid = ((pt.flags & 0x80u) != 0u);
+        // lidar_driver sets bit 0x01 on valid points (not invalid, range in limits).
+        const bool flag_invalid = ((pt.flags & 0x01u) == 0u);
         const bool range_ok = (pt.range_m >= k_min_valid_range_m) &&
                               (pt.range_m <= k_max_valid_range_m) &&
                               std::isfinite(pt.range_m);
@@ -114,10 +114,9 @@ size_t scan_assembler::assemble_sector(const core::lidar_sector& sector,
         const float x_in_lidar = pt.range_m * std::cos(pt.bearing_rad);
         const float y_in_lidar = pt.range_m * std::sin(pt.bearing_rad);
 
-        const float cos_off = std::cos(lidar_yaw_offset_rad_);
-        const float sin_off = std::sin(lidar_yaw_offset_rad_);
-        const float rot_x = x_in_lidar * cos_off - y_in_lidar * sin_off;
-        const float rot_y = x_in_lidar * sin_off + y_in_lidar * cos_off;
+        // bearing already includes the yaw offset (it was applied twice before 6a).
+        const float rot_x = x_in_lidar;
+        const float rot_y = y_in_lidar;
 
         pt.x_robot_m = lidar_x_m_ + rot_x;
         pt.y_robot_m = lidar_y_m_ + rot_y;
@@ -154,7 +153,7 @@ void scan_assembler::assemble_sector(const core::lidar_sector& sector,
 
         const float range_m = sector.range_m[i];
         const uint8_t flags = sector.flags[i];
-        const bool flag_invalid = ((flags & 0x80u) != 0u);
+        const bool flag_invalid = ((flags & 0x01u) == 0u);
         const bool range_ok = (range_m >= k_min_valid_range_m) &&
                               (range_m <= k_max_valid_range_m) &&
                               std::isfinite(range_m);

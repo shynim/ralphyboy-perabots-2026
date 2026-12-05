@@ -1,4 +1,4 @@
-﻿#include <cassert>
+#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -93,7 +93,7 @@ void populate_sector_with_cube(perabot::core::lidar_sector& sec,
 
             sec.range_m[idx] = rng;
             sec.angle_rad[idx] = ang;
-            sec.flags[idx] = 0x00u;
+            sec.flags[idx] = 0x01u;
             ++idx;
         }
     }

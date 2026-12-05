@@ -29,6 +29,8 @@ enum class telem_record_type : uint8_t {
     calib_sample = 10,
     motion_sample = 11,
     path_sample = 12,
+    map_row = 13,
+    lidar_points = 14,
 };
 
 // record_type 1: one CTRL tick. Pose fields stay 0 until the estimator runs in CTRL.
@@ -221,6 +223,50 @@ struct telem_path_sample {
     float speed_limit_mps;    // smallest limit before the accel ramp
 };
 static_assert(sizeof(telem_path_sample) == config::tuning::log_payload_bytes, "path sample must fill the payload");
+
+// record_type 13: one row of the occupancy map (step 6). A full map = rows records with the same seq.
+// Cells: 2 bits each (perception::cell_state: 0 unknown, 1 free, 2 occupied), cell c in word c / 8,
+// bits 2 * (c % 8); 17 words = 136 cells per row.
+struct telem_map_row {
+    uint16_t row;
+    uint8_t cols;
+    uint8_t rows;
+    uint32_t seq;             // map snapshot number
+    int16_t origin_x_mm;      // map frame of the grid's corner
+    int16_t origin_y_mm;
+    uint8_t cell_mm;
+    uint8_t reserved;
+    uint16_t cells[17];
+};
+static_assert(sizeof(telem_map_row) == config::tuning::log_payload_bytes, "map row must fill the payload");
+inline constexpr size_t k_telem_map_row_cells = 17u * 8u;
+
+// Pack row `row` of a map snapshot (cell_state codes) into a record. Rows wider than 136 cells are cut.
+inline void telem_fill_map_row(const map_snapshot& m, uint16_t row, telem_map_row& out) noexcept {
+    out = telem_map_row{};
+    out.row = row;
+    out.cols = m.cols;
+    out.rows = m.rows;
+    out.seq = m.seq;
+    out.origin_x_mm = static_cast<int16_t>(m.origin_x_m * 1000.0f);
+    out.origin_y_mm = static_cast<int16_t>(m.origin_y_m * 1000.0f);
+    out.cell_mm = static_cast<uint8_t>(m.cell_size_m * 1000.0f + 0.5f);
+    const size_t n = (m.cols < k_telem_map_row_cells) ? m.cols : k_telem_map_row_cells;
+    for (size_t c = 0u; c < n; ++c) {
+        const uint16_t v = static_cast<uint16_t>(m.grid[static_cast<size_t>(row) * m.cols + c] & 0x3u);
+        out.cells[c / 8u] = static_cast<uint16_t>(out.cells[c / 8u] | (v << (2u * (c % 8u))));
+    }
+}
+
+// record_type 14: LiDAR points used for the map (after deskew), map frame, mm. Up to 10 per record.
+struct telem_lidar_points {
+    uint16_t count;
+    uint8_t sector_seq;       // low byte of map_builder's sector count
+    uint8_t reserved;
+    uint32_t t_us;            // low 32 bits of the sector's end time
+    int16_t xy_mm[20];        // x0, y0, x1, y1, ...
+};
+static_assert(sizeof(telem_lidar_points) == config::tuning::log_payload_bytes, "lidar points must fill the payload");
 
 // record_type 3: short event text, NUL-terminated within the payload.
 inline constexpr size_t k_telem_text_max = config::tuning::log_payload_bytes;

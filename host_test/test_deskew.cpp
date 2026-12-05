@@ -1,4 +1,4 @@
-﻿#include <cassert>
+#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -50,22 +50,22 @@ int main() {
     // Point 0 at t = 100,000 us (yaw = 0): range 1.00 m -> x_robot = 1.01 -> world (1.21, 0.10)
     sec.range_m[0] = 1.00f;
     sec.angle_rad[0] = 0.0f;
-    sec.flags[0] = 0x00u;
+    sec.flags[0] = 0x01u;
 
     // Point 1 at t = 106,666 us (alpha = 1/3 -> yaw = pi/6, x = 0.26667, y = 0.10)
     sec.range_m[1] = 0.50f;
     sec.angle_rad[1] = 0.0f;
-    sec.flags[1] = 0x00u;
+    sec.flags[1] = 0x01u;
 
     // Point 2 at t = 113,333 us (alpha = 2/3 -> yaw = pi/3, x = 0.33333, y = 0.10)
     sec.range_m[2] = 0.50f;
     sec.angle_rad[2] = 0.0f;
-    sec.flags[2] = 0x00u;
+    sec.flags[2] = 0x01u;
 
     // Point 3: invalid flag -> invalid
     sec.range_m[3] = 0.80f;
     sec.angle_rad[3] = 0.0f;
-    sec.flags[3] = 0x80u;
+    sec.flags[3] = 0x00u;  // invalid (lidar_driver: bit 0x01 = valid)
 
     deskew dk;
     dk.set_lidar_extrinsics(0.010f, 0.0f, 0.0f, 1.0f);

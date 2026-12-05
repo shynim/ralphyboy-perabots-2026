@@ -36,7 +36,7 @@ The design source is the "PeraBots Robot Software Architecture" doc plus arch.md
 CMakeLists.txt        EXTRA_COMPONENT_DIRS: config core perabot_hal drivers perception control estimation
                       (planning mission system are commented out)
 main/main.cpp         the CURRENT bench under test (now: L2 step 5b path bench, PASSED 5 Dec, saved as apps/l2_path;
-                      next is L2 step 6, perception / obstacles). Workflow: develop a bench in
+                      next is L2 step 6b, the on-robot map bench; 6a sim done, uncommitted). Workflow: develop a bench in
                       main/, once it passes copy it to apps/<name>/main/main.cpp.
 apps/<name>/          standalone IDF projects using ../../components + root sdkconfig.defaults:
                       l0_boot_expander, l1_imu_bench, l1_lidar_bench, l1_motors_encoders (PASSED 3 Dec;
@@ -62,7 +62,7 @@ components/
   perabot_hal/        clock nvs uart i2c adc pcnt pwm capture rmt udp_link  (.h in include/, .cpp)
   drivers/            expander imu sonar lidar motors encoders (all in CMake)
                       driver_io.h = aliases of HAL interfaces into perabot::drivers
-  perception/         occupancy (in CMake); scan_assembler deskew (.cpp exist, NOT in CMake SRCS)
+  perception/         occupancy occupancy_grid map_builder deskew scan_assembler (all in CMake, REQUIRES estimation)
   estimation/         pose_history pose_estimator (both in CMake)
   control/            wheel_pi path_follower governor primitives trapezoid_profile (all in CMake)
   planning/           astar (REQUIRES perception)
@@ -85,7 +85,7 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
 
 **drivers**: `expander_driver(init(bus,addr,…) step set_trigger set_stby apply_direction read_port_b_inputs shadow_port*)`; `imu_driver(init(uart,mbox) set_calibration step latest)`; `lidar_driver(init(uart,pwm,triple_buffer*,obs) set_angle_calib step latest latest_obstacle_summary current_rpm motor_duty)`; `sonar_array_driver(init(expander,…) set_schedule step latest(id) health(id))`; `encoders_driver(init set_geometry step→wheel_sample)`; `motor_driver(init set_rail_voltage set_deadband set_slew_limit apply_wheel_targets→motor_step_output applied_*_dir)`. All have `health()` and `safe()`.
 **estimation**: `pose_estimator(init step(dt,…)→pose latest)`, `pose_history(push sample_at newest oldest size clear)`, capacity 256.
-**perception**: `scan_assembler`/`deskew` (`set_lidar_extrinsics`, `assemble_sector`/`deskew_sector_to_trial_frame`); free fns `init_occupancy update_occupancy_from_lidar update_occupancy_from_sonar inflate_occupancy build_obstacle_summary`, `cell_state`.
+**perception**: `occupancy_grid(init add_ray state evidence world_to_cell snapshot)` evidence map + `occupancy_params`; `map_builder(init add_sector(sector, pose_history) grid stats last_points)` + `map_builder_params`; `scan_assembler`/`deskew` (`set_lidar_extrinsics`, `assemble_sector`/`deskew_sector_to_trial_frame`); free fns `init_occupancy update_occupancy_from_lidar update_occupancy_from_sonar inflate_occupancy build_obstacle_summary`, `cell_state`. telem.h: `telem_map_row` (type 13, `telem_fill_map_row`), `telem_lidar_points` (type 14); viewer `tools/map_view.py`.
 **control**: `wheel_pi(set_gains reset step)`, `path_follower(set_params compute_pursuit_target→pursuit_output; step 5 tracker: set_path replace_path track→path_track_output, path_limit)`, `governor(set_limits clear_stop_latch filter_target→wheel_target)` + `governor_status`, `primitives(set_config start_stop start_drive_distance start_turn_to start_follow_path update_path step→primitive_output)` with its own `primitive_kind/primitive_status` enums.
 **planning**: `plan_astar_bounded(...)→astar_result`, `plan_gap_fallback(...)`.
 
@@ -124,4 +124,23 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
   Floor-tested 5 Dec (5b). OPEN for step 6/7: turn-on-the-spot sweeps 10.5 cm (`max_safe_turn_in_place_radius_m`)
   but obstacles are inflated 9 cm, so a pivot on a corner point at the inflation edge can clip a cube by ~1.5 cm:
   the planner must keep pivot points >= 10.5 cm clear (or check them).
+- Perception (5 Dec, step 6a, host sim only): `map_builder` = per-point pose from the shared `pose_history` (deskew),
+  `occupancy_grid` evidence counts (hit +3, ray -1, occupied >= 5, rays keep 4 cm before their return, map range
+  1.5 m, no mapping while turning > 1 rad/s until `lidar_point_time_offset_us` is calibrated). Test:
+  host_test/test_map_builder (5 cubes, drive + spin: 0 false cells, 5.7 mm mean off surface; no deskew 6 false cells).
+  Fixed: lidar_driver marks VALID points with flag 0x01 but deskew/scan_assembler/tests used 0x80 = invalid (so
+  build_obstacle_summary ignored all test points, test_trial1_e2e's safety layer was blind); deskew/scan_assembler
+  applied the LiDAR yaw offset twice (the driver already applies it via set_angle_calib: calibrate only there).
+- Step 6b plan (agreed 5 Dec, NOT started; the user has 10 cm black cubes + a board): new bench in main/ = 5b path
+  bench + LIDAR task + PERCEPT task (map_builder fed the shared pose_history written by CTRL), telem type 13 map rows
+  + type 14 points (telem_rx.py already decodes them, viewer tools/map_view.py --cubes). Sub-steps, one at a time:
+  (1) LiDAR angle + position check against a flat wall (new tools/lidar_calib.py) -> set_angle_calib / lidar_pose;
+  (2) `lidar_point_time_offset_us` from a spin test (wall must stay put while spinning);
+  (3) standing map, cubes taped at known spots, score with map_view --cubes (targets: false 0, all seen, <= 12 mm);
+  (4) moving map: dogleg path + spin. geometry.h lidar/body/sonar values are guesses the user confirmed as roughly
+  right; a designer top-view (CAD) image is coming to refine lidar_pose, outline, sweep radius, sonar poses. Scan
+  height still needs a ruler/side view.
+- Governor (found 5 Dec, NOT changed, needs a redesign before it is used): direction-blind. Any LiDAR sector or
+  sonar (incl. the side ones, 6 cm off centre) <= 14 cm latches a stop; < 35 cm scales wheel targets down to 20 %
+  (breaks path tracking). In a Trial 1 corridor the side sonars read ~3 cm. test_trial1_e2e now needs 40 s, not 15.
 - Bench tasks use `vTaskDelay`-style loops, not the GPTimer + notify the arch specifies (fine for benches; `system/` must use GPTimer).

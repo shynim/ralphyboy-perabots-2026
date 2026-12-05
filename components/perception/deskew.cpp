@@ -94,7 +94,7 @@ size_t deskew::deskew_sector_to_trial_frame(const core::lidar_sector& sector,
         pt.y_world_m = 0.0f;
         pt.valid = false;
 
-        const bool flag_invalid = ((pt.flags & 0x80u) != 0u);
+        const bool flag_invalid = ((pt.flags & 0x01u) == 0u);
         const bool range_ok = (pt.range_m >= k_min_valid_range_m) &&
                               (pt.range_m <= k_max_valid_range_m) &&
                               std::isfinite(pt.range_m);
@@ -110,10 +110,9 @@ size_t deskew::deskew_sector_to_trial_frame(const core::lidar_sector& sector,
         const float x_lidar = pt.range_m * std::cos(pt.bearing_rad);
         const float y_lidar = pt.range_m * std::sin(pt.bearing_rad);
 
-        const float cos_off = std::cos(lidar_yaw_offset_rad_);
-        const float sin_off = std::sin(lidar_yaw_offset_rad_);
-        const float x_robot = lidar_x_m_ + (x_lidar * cos_off - y_lidar * sin_off);
-        const float y_robot = lidar_y_m_ + (x_lidar * sin_off + y_lidar * cos_off);
+        // bearing already includes the yaw offset (it was applied twice before 6a).
+        const float x_robot = lidar_x_m_ + x_lidar;
+        const float y_robot = lidar_y_m_ + y_lidar;
 
         const float cos_yaw = std::cos(pose_at_pt.angle_rad);
         const float sin_yaw = std::sin(pose_at_pt.angle_rad);
@@ -148,7 +147,7 @@ void deskew::deskew_sector_to_trial_frame(const core::lidar_sector& sector,
 
         const float range_m = sector.range_m[i];
         const uint8_t flags = sector.flags[i];
-        const bool flag_invalid = ((flags & 0x80u) != 0u);
+        const bool flag_invalid = ((flags & 0x01u) == 0u);
         const bool range_ok = (range_m >= k_min_valid_range_m) &&
                               (range_m <= k_max_valid_range_m) &&
                               std::isfinite(range_m);
@@ -167,10 +166,9 @@ void deskew::deskew_sector_to_trial_frame(const core::lidar_sector& sector,
         const float x_lidar = range_m * std::cos(bearing);
         const float y_lidar = range_m * std::sin(bearing);
 
-        const float cos_off = std::cos(lidar_yaw_offset_rad_);
-        const float sin_off = std::sin(lidar_yaw_offset_rad_);
-        const float x_robot = lidar_x_m_ + (x_lidar * cos_off - y_lidar * sin_off);
-        const float y_robot = lidar_y_m_ + (x_lidar * sin_off + y_lidar * cos_off);
+        // bearing already includes the yaw offset (it was applied twice before 6a).
+        const float x_robot = lidar_x_m_ + x_lidar;
+        const float y_robot = lidar_y_m_ + y_lidar;
 
         const float cos_yaw = std::cos(pose_at_pt.angle_rad);
         const float sin_yaw = std::sin(pose_at_pt.angle_rad);

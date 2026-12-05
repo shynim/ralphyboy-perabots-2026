@@ -108,6 +108,17 @@ inline constexpr float lidar_weak_valid_ratio = 0.30f;
 inline constexpr float lidar_max_bad_pkt_ratio = 0.10f;
 inline constexpr float lidar_rpm_min_ok = 230.0f;
 inline constexpr float lidar_rpm_max_ok = 270.0f;
+// Occupancy evidence map (step 6a, perception::occupancy_grid / map_builder). A return adds hit, a ray passing
+// through removes miss; occupied at >= occupied_evidence (2 returns), free once seen at <= 0.
+inline constexpr int16_t map_hit_evidence = 3;
+inline constexpr int16_t map_miss_evidence = 1;
+inline constexpr int16_t map_occupied_evidence = 5;
+inline constexpr int16_t map_evidence_max = 30;          // a solid cube needs ~30 clear rays to fade
+inline constexpr int16_t map_evidence_min = -10;
+inline constexpr float map_max_range_m = 1.5f;           // further returns only clear (angle error x range)
+inline constexpr float map_ray_keep_m = 0.04f;           // rays do not clear cells this close to their return
+inline constexpr float map_max_turn_rate_radps = 1.0f;   // no mapping while turning faster (timing error)
+inline constexpr int32_t lidar_point_time_offset_us = 0; // LiDAR vs pose timing, calibrate in 6b (spin test)
 inline constexpr float stall_min_speed_ratio = 0.25f;
 inline constexpr float line_lost_max_travel_m = 0.05f;
 inline constexpr float progress_min_dist_m = 0.10f;

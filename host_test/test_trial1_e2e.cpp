@@ -97,7 +97,7 @@ void populate_sector_with_cube(perabot::core::lidar_sector& sec,
 
             sec.range_m[idx] = rng;
             sec.angle_rad[idx] = ang;
-            sec.flags[idx] = 0x00u;
+            sec.flags[idx] = 0x01u;
             ++idx;
         }
     }
@@ -285,7 +285,10 @@ int main() {
     primitive_output pout{};
     bool reached_goal = false;
 
-    for (uint32_t tick = 1u; tick <= 3000u; ++tick) {
+    // 40 s budget: since 6a the LiDAR flags follow lidar_driver (0x01 = valid), so the obstacle summary sees the
+    // cube, and the governor's direction-blind caution zone (anything within 35 cm -> down to 20 % speed) slows
+    // the run. Before, every point here was skipped by build_obstacle_summary. Governor redesign pending.
+    for (uint32_t tick = 1u; tick <= 8000u; ++tick) {
         const uint64_t now_us = 100000ULL + static_cast<uint64_t>(tick) * 5000ULL;
 
         if (tick % 50u == 0u) {

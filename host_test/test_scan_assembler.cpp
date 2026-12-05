@@ -50,17 +50,17 @@ int main() {
     // Point 0: straight ahead at 1.00 m -> robot x = 0.01 + 1.00 = 1.01 m, y = 0.0 m
     sec.range_m[0] = 1.00f;
     sec.angle_rad[0] = 0.0f;
-    sec.flags[0] = 0x00u;
+    sec.flags[0] = 0x01u;
 
     // Point 1: left (+90 deg) at 0.50 m -> robot x = 0.01 m, y = 0.50 m
     sec.range_m[1] = 0.50f;
     sec.angle_rad[1] = k_half_pi;
-    sec.flags[1] = 0x00u;
+    sec.flags[1] = 0x01u;
 
     // Point 2: inside <0.15 m blind zone -> invalid
     sec.range_m[2] = 0.10f;
     sec.angle_rad[2] = 0.0f;
-    sec.flags[2] = 0x00u;
+    sec.flags[2] = 0x01u;
 
     scan_assembler asm_mod;
     asm_mod.set_lidar_extrinsics(0.010f, 0.0f, 0.0f, 1.0f);
