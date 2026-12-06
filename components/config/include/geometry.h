@@ -134,8 +134,9 @@ inline constexpr uint8_t trial1_grid_rows = 99u;
 inline constexpr float footprint_front_m = 0.090f;
 inline constexpr float footprint_rear_m = 0.105f;
 inline constexpr float footprint_half_width_m = 0.072f;
-// 2.5 cm cells: 0.075 = 3 cells (0.08 / 0.09 give the same cells as each other). Half width 72 mm: ~3 mm spare.
-inline constexpr float trial1_obstacle_inflation_m = 0.075f;
+// 2.5 cm cells, so only steps exist: 0.09 / 0.08 = 0.075 + corners; 0.075 = 3 cells on the axes; 0.070 (= 0.060)
+// = 5 x 5 without its corners; 0.050 = 2 cells, less than the 72 mm half width (would plan into things).
+inline constexpr float trial1_obstacle_inflation_m = 0.070f;
 inline constexpr float trial1_cube_size_m = 0.100f;  // rulebook: fixed 10 cm cubes (perception::complete_cubes)
 
 inline constexpr uint8_t maze_cols = 4u;

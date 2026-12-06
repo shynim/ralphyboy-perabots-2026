@@ -11,6 +11,7 @@ namespace perabot::app {
 core::map_snapshot* s_comp_p = nullptr;         // PLAN only: the snapshot with completed cubes (PSRAM)
 core::map_snapshot* s_inf_p = nullptr;          // PLAN only: inflated (PSRAM)
 core::map_snapshot* s_cubes_p = nullptr;        // PLAN only: completed, without the wall band (PSRAM)
+uint8_t* s_clear_p = nullptr;                   // PLAN only: clearance from the margin, thirds of a cell (PSRAM)
 uint8_t* s_show_p = nullptr;                    // PLAN only: the map as the dashboard shows it (PSRAM)
 plan_msg* s_plan_p = nullptr;                   // PLAN only: the path it last sent (PSRAM)
 planning::astar_result s_astar;                 // PLAN only
@@ -33,9 +34,10 @@ bool plan_alloc_buffers() {
     s_inf_p = static_cast<core::map_snapshot*>(heap_caps_malloc(sizeof(core::map_snapshot), MALLOC_CAP_SPIRAM));
     s_cubes_p = static_cast<core::map_snapshot*>(heap_caps_malloc(sizeof(core::map_snapshot), MALLOC_CAP_SPIRAM));
     s_show_p = static_cast<uint8_t*>(heap_caps_malloc(tuning::max_grid_cells, MALLOC_CAP_SPIRAM));
+    s_clear_p = static_cast<uint8_t*>(heap_caps_malloc(tuning::max_grid_cells, MALLOC_CAP_SPIRAM));
     s_plan_p = static_cast<plan_msg*>(heap_caps_malloc(sizeof(plan_msg), MALLOC_CAP_SPIRAM));
     return s_comp_p != nullptr && s_inf_p != nullptr && s_cubes_p != nullptr && s_show_p != nullptr &&
-           s_plan_p != nullptr;
+           s_clear_p != nullptr && s_plan_p != nullptr;
 }
 
 // The plan as points (type 14, tag 255), in path order; t_us = index of the record's first point.

@@ -24,8 +24,12 @@ bool make_plan_once(const core::map_snapshot& snap, const core::pose& from, char
         std::snprintf(why, why_n, "boxed in");
         return false;
     }
-    // Unknown costs almost like free: black faces and empty beams leave gaps, the robot goes there to look.
-    s_astar = planning::plan_astar_bounded(s_inf, sx, sy, k_approach_x_m, k_goal_y_m, k_astar_budget, k_unknown_penalty);
+    // Unknown costs almost like free: black faces and empty beams leave gaps, the robot goes there to look. Keep-away:
+    // the middle of a wide gap, not along the margin (where the front sonars hear the box and it stops to probe).
+    planning::compute_clearance(s_inf, s_clear_p);
+    const planning::keep_away keep{s_clear_p, k_keep_comfort_m, k_keep_weight};
+    s_astar = planning::plan_astar_bounded(s_inf, sx, sy, k_approach_x_m, k_goal_y_m, k_astar_budget, k_unknown_penalty,
+                                           &keep);
     if (!s_astar.found) {
         std::snprintf(why, why_n, "%s", s_astar.exhausted_budget ? "A* budget" : "no path");
         return false;
@@ -52,7 +56,7 @@ bool make_plan_once(const core::map_snapshot& snap, const core::pose& from, char
     // Corners sharper than path_sharp_corner_rad are stop + turn on the spot: moved clear of the mapped cubes.
     const planning::pivot_rule rule{&s_comp, geometry::max_safe_turn_in_place_radius_m, tuning::path_sharp_corner_rad};
     s_plan.n = planning::smooth_path(s_inf, s_in_x, s_in_y, m, k_point_step_m, s_plan.x_m, s_plan.y_m,
-                                     static_cast<uint16_t>(tuning::max_path_points), &rule);
+                                     static_cast<uint16_t>(tuning::max_path_points), &rule, &keep);
     if (s_plan.n < 2u) {
         std::snprintf(why, why_n, "path too short");
         return false;

@@ -53,11 +53,21 @@ inline bool is_blocked(const core::map_snapshot& grid, int c, int r) {
     return grid.grid[idx] == static_cast<uint8_t>(grid_cell_code::occupied) || grid.grid[idx] == 3u;
 }
 
-inline float step_cost(const core::map_snapshot& grid, int c, int r, float move_dist, float penalty) {
+// Keep-away cost factor of a cell (0 when off or far enough from the margin).
+inline float keep_extra(const core::map_snapshot& grid, const keep_away* keep, size_t idx) {
+    if (keep == nullptr || keep->clear_thirds == nullptr || keep->comfort_m <= 0.0f) return 0.0f;
+    // The first free cell is one cell (3 thirds) from the margin: full weight there.
+    const float beyond_m = (static_cast<float>(keep->clear_thirds[idx]) / 3.0f - 1.0f) * grid.cell_size_m;
+    const float f = 1.0f - beyond_m / keep->comfort_m;
+    return (f > 0.0f) ? keep->weight * (f > 1.0f ? 1.0f : f) : 0.0f;
+}
+
+inline float step_cost(const core::map_snapshot& grid, int c, int r, float move_dist, float penalty,
+                       const keep_away* keep) {
     const size_t idx = static_cast<size_t>(r) * static_cast<size_t>(grid.cols) + static_cast<size_t>(c);
     const uint8_t state = grid.grid[idx];
     const float unknown_penalty = (state == static_cast<uint8_t>(grid_cell_code::unknown)) ? penalty : 0.0f;
-    return move_dist * (1.0f + unknown_penalty);
+    return move_dist * (1.0f + unknown_penalty + keep_extra(grid, keep, idx));
 }
 
 inline float octile_heuristic(int c0, int r0, int c1, int r1) {
@@ -76,7 +86,8 @@ astar_result plan_astar_bounded(const core::map_snapshot& inflated_grid,
                               float goal_x_m,
                               float goal_y_m,
                               uint32_t max_expanded_nodes,
-                              float unknown_penalty) {
+                              float unknown_penalty,
+                              const keep_away* keep) {
     astar_result result{};
     result.found = false;
     result.exhausted_budget = false;
@@ -189,7 +200,7 @@ astar_result plan_astar_bounded(const core::map_snapshot& inflated_grid,
                 continue;
             }
 
-            const float tentative_g = cur_g + step_cost(inflated_grid, nc, nr, d_cost[dir], unknown_penalty);
+            const float tentative_g = cur_g + step_cost(inflated_grid, nc, nr, d_cost[dir], unknown_penalty, keep);
             if (tentative_g < g_score[n_idx]) {
                 g_score[n_idx] = tentative_g;
                 came_from[n_idx] = static_cast<int16_t>(best_idx);
@@ -246,7 +257,61 @@ bool line_of_sight(const core::map_snapshot& grid, float x0, float y0, float x1,
     return true;
 }
 
+// Lowest clearance (thirds) on a straight segment, sampled every quarter cell; 0 if it leaves the map.
+uint8_t segment_clearance(const core::map_snapshot& grid, const uint8_t* clear, float x0, float y0, float x1,
+                          float y1) {
+    const float len = std::hypot(x1 - x0, y1 - y0);
+    const int steps = static_cast<int>(std::ceil(len / (0.25f * grid.cell_size_m))) + 1;
+    uint8_t lo = 255u;
+    for (int k = 0; k <= steps; ++k) {
+        const float f = static_cast<float>(k) / static_cast<float>(steps);
+        int c = 0;
+        int r = 0;
+        if (!world_to_grid(grid, x0 + f * (x1 - x0), y0 + f * (y1 - y0), c, r)) return 0u;
+        const uint8_t v = clear[static_cast<size_t>(r) * grid.cols + c];
+        if (v < lo) lo = v;
+    }
+    return lo;
+}
+
+uint8_t point_clearance(const core::map_snapshot& grid, const uint8_t* clear, float x, float y) {
+    int c = 0;
+    int r = 0;
+    if (!world_to_grid(grid, x, y, c, r)) return 0u;
+    return clear[static_cast<size_t>(r) * grid.cols + c];
+}
+
 }  // namespace
+
+void compute_clearance(const core::map_snapshot& g, uint8_t* out) noexcept {
+    const int cols = static_cast<int>(g.cols);
+    const int rows = static_cast<int>(g.rows);
+    if (out == nullptr || cols == 0 || rows == 0) return;
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < cols; ++c) out[r * cols + c] = is_blocked(g, c, r) ? 0u : 255u;
+    }
+    auto relax = [&](int c, int r, int nc, int nr, int w) {
+        if (nc < 0 || nr < 0 || nc >= cols || nr >= rows) return;
+        const int v = out[nr * cols + nc] + w;
+        if (v < out[r * cols + c]) out[r * cols + c] = static_cast<uint8_t>(v);
+    };
+    for (int r = 0; r < rows; ++r) {  // forward pass
+        for (int c = 0; c < cols; ++c) {
+            relax(c, r, c - 1, r, 3);
+            relax(c, r, c - 1, r - 1, 4);
+            relax(c, r, c, r - 1, 3);
+            relax(c, r, c + 1, r - 1, 4);
+        }
+    }
+    for (int r = rows - 1; r >= 0; --r) {  // backward pass
+        for (int c = cols - 1; c >= 0; --c) {
+            relax(c, r, c + 1, r, 3);
+            relax(c, r, c + 1, r + 1, 4);
+            relax(c, r, c, r + 1, 3);
+            relax(c, r, c - 1, r + 1, 4);
+        }
+    }
+}
 
 float obstacle_clearance_m(const core::map_snapshot& obstacles, float x_m, float y_m, float cap_m,
                            float* near_x_m, float* near_y_m) {
@@ -332,7 +397,8 @@ uint16_t smooth_path(const core::map_snapshot& inflated_grid,
                      float* out_x_m,
                      float* out_y_m,
                      uint16_t max_out,
-                     const pivot_rule* pivots) {
+                     const pivot_rule* pivots,
+                     const keep_away* away) {
     if (n == 0u || max_out == 0u || in_x_m == nullptr || in_y_m == nullptr) {
         return 0u;
     }
@@ -342,8 +408,31 @@ uint16_t smooth_path(const core::map_snapshot& inflated_grid,
     keep[nk++] = 0u;
     while (i + 1u < n && nk < config::tuning::max_path_points) {
         uint16_t j = static_cast<uint16_t>(n - 1u);
-        while (j > i + 1u && !line_of_sight(inflated_grid, in_x_m[i], in_y_m[i], in_x_m[j], in_y_m[j])) {
-            --j;
+        if (away != nullptr && away->clear_thirds != nullptr) {
+            // The shortcut may not come nearer the margin than A*'s own points i..j did (capped at the comfort band;
+            // one third of a cell of slack for the grid). need_from[k] = the lowest clearance of points i..k.
+            const int comfort = 3 + static_cast<int>(std::lround(3.0f * away->comfort_m / inflated_grid.cell_size_m));
+            static uint8_t need_from[config::tuning::max_path_points + 2u];
+            int lo = comfort;
+            for (uint16_t k = i; k < n && k < config::tuning::max_path_points + 2u; ++k) {
+                const int v = point_clearance(inflated_grid, away->clear_thirds, in_x_m[k], in_y_m[k]);
+                if (v < lo) lo = v;
+                need_from[k] = static_cast<uint8_t>(lo);
+            }
+            while (j > i + 1u) {
+                const int need = (j < config::tuning::max_path_points + 2u) ? need_from[j] : 0;
+                const int got = segment_clearance(inflated_grid, away->clear_thirds, in_x_m[i], in_y_m[i], in_x_m[j],
+                                                  in_y_m[j]);
+                if (got + 1 >= need &&
+                    line_of_sight(inflated_grid, in_x_m[i], in_y_m[i], in_x_m[j], in_y_m[j])) {
+                    break;
+                }
+                --j;
+            }
+        } else {
+            while (j > i + 1u && !line_of_sight(inflated_grid, in_x_m[i], in_y_m[i], in_x_m[j], in_y_m[j])) {
+                --j;
+            }
         }
         keep[nk++] = j;
         i = j;

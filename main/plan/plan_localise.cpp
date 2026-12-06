@@ -1,7 +1,6 @@
 // Trial 1 v2 START fix: after the exit arc the robot spun once; PERCEPT kept the LiDAR points within 0.5 m (guess
-// frame). wall_fix finds the left (x = 0) and bottom (y = 0) walls' face-on stretches and corrects the guess. On
-// success the points are moved into the trial frame for PERCEPT to replay into the new map. Answers CTRL through
-// s_loc_mbox.
+// frame). wall_fix finds the left (x = 0) and bottom (y = 0) walls' face-on stretches and corrects the guess. The
+// points are used for the fix only (no obstacles from them). Answers CTRL through s_loc_mbox.
 #include <cmath>
 
 #include "plan_internal.h"
@@ -33,18 +32,6 @@ void localise(uint64_t now_us, uint32_t seq) {
         lr.x_m = x;
         lr.y_m = y;
         lr.angle_rad = a;
-        // The spin's points into the trial frame; PERCEPT replays them as rays from the spin centre.
-        const float c = std::cos(f.rot_rad);
-        const float s = std::sin(f.rot_rad);
-        for (uint32_t i = 0u; i < n; ++i) {
-            const float ux = s_loc_x[i] - p.x_m;
-            const float uy = s_loc_y[i] - p.y_m;
-            s_loc_x[i] = c * ux - s * uy + p.x_m + f.dx_m;
-            s_loc_y[i] = s * ux + c * uy + p.y_m + f.dy_m;
-        }
-        s_loc_cx = x;
-        s_loc_cy = y;
-        s_loc_fixed.store(true);
         char ta[16];
         char tr[16];
         fmt_tenths(ta, sizeof(ta), static_cast<int32_t>(std::lround(a * core::k_rad_to_deg * 10.0f)));

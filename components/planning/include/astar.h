@@ -21,13 +21,28 @@ struct astar_result {
  * Unknown cells incur a higher traversal cost than known free cells; occupied cells are blocked.
  * Stops early if max_expanded_nodes is reached so planner work stays bounded per cycle.
  */
+// Keep-away (Trial 1 v2, 6 Dec): shortest paths hug the margin's edge, so the front sonars hear the box and the robot
+// stops to probe. With a keep_away, cells near the margin cost more (A*) and straightening may not bring the path
+// nearer to it than A* went: the path takes the middle of a wide gap and squeezes to the margin only where it must.
+// clear_thirds: compute_clearance() of the same inflated grid, one byte per cell.
+struct keep_away {
+    const uint8_t* clear_thirds;
+    float comfort_m;  // the band beyond the margin's first free cell that costs extra
+    float weight;     // extra cost factor next to the margin, falling linearly to 0 at comfort_m
+};
+
+// Each cell's distance to the nearest blocked cell of the inflated grid (3-4 chamfer: thirds of a cell, 255 cap);
+// 0 on blocked cells. out has cols * rows bytes.
+void compute_clearance(const core::map_snapshot& inflated_grid, uint8_t* out_thirds) noexcept;
+
 astar_result plan_astar_bounded(const core::map_snapshot& inflated_grid,
                               float start_x_m,
                               float start_y_m,
                               float goal_x_m,
                               float goal_y_m,
                               uint32_t max_expanded_nodes,
-                              float unknown_penalty = 0.5f);  // extra cost per metre of unknown, x the step
+                              float unknown_penalty = 0.5f,  // extra cost per metre of unknown, x the step
+                              const keep_away* keep = nullptr);
 
 /**
  * @brief Distance from a point to the nearest occupied cell's edge, capped at cap_m. The nearest point of that cell
@@ -60,7 +75,8 @@ uint16_t smooth_path(const core::map_snapshot& inflated_grid,
                      float* out_x_m,
                      float* out_y_m,
                      uint16_t max_out,
-                     const pivot_rule* pivots = nullptr);
+                     const pivot_rule* pivots = nullptr,
+                     const keep_away* keep = nullptr);
 
 /**
  * @brief Replan check: the first path point at or after `from` whose segment from the point before crosses an occupied

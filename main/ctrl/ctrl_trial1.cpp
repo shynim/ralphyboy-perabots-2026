@@ -370,8 +370,8 @@ void ctrl_loop::run_phases() noexcept {
         const uint32_t want = s_loc_request.load();
         const bool answered = s_loc_mbox.read(lr) && lr.seq == want;
         if (answered && lr.ok) {
-            // The trial frame from now on: heading offset = fixed heading - IMU yaw now; a new map (PERCEPT replays
-            // the spin's points, moved by PLAN).
+            // The trial frame from now on: heading offset = fixed heading - IMU yaw now; a new, empty map (the
+            // spin's points only made the fix).
             core::pose p{};
             p.x_m = lr.x_m;
             p.y_m = lr.y_m;

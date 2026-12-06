@@ -102,7 +102,11 @@ inline constexpr float k_goal_y_m = geometry::trial1_goal_y_m;
 inline constexpr uint64_t k_replan_gap_us = 400000ull;    // at most one replan per this
 inline constexpr uint32_t k_plan_period_ms = 20u;
 inline constexpr uint32_t k_astar_budget = 8000u;         // expanded nodes (4950 cells)
-inline constexpr float k_unknown_penalty = 0.05f;          // A*: unknown cells cost 5 % more than free (explore)
+inline constexpr float k_unknown_penalty = 0.05f;
+// Keep-away: cells within this of the margin's edge cost up to (1 + weight) x; the path stays ~7 + 8 = 15 cm (centre
+// to box) where the gap allows and squeezes to the 7 cm margin only where it must.
+inline constexpr float k_keep_comfort_m = 0.08f;
+inline constexpr float k_keep_weight = 3.0f;          // A*: unknown cells cost 5 % more than free (explore)
 inline constexpr float k_escape_max_m = 0.12f;            // a start inside the margin backs out to a free cell this close
 inline constexpr float k_point_step_m = 0.025f;
 inline constexpr uint64_t k_map_send_period_us = 1000000ull;  // type 47 (completed map) from PLAN
@@ -134,7 +138,7 @@ inline constexpr int16_t k_sonar_place_weight = 3;        // a placed sonar poin
 inline constexpr float k_sonar_map_max_turn_radps = 0.5f;
 // Trial 1 v2 probe: a confirmed F / FL / FR echo this close (sensor to face) while driving: stop and turn +-50 deg
 // so sonar_placer can place it (it maps an echo only from a turn), then replan. The same spot twice: a no-go mark.
-// Below the path's 7.5 cm margin (run 6 Dec 23:05: at 12 cm a path skirting a mapped box probed it again and
+// Below the path's 7 cm margin (run 6 Dec 23:05: at 12 cm a path skirting a mapped box probed it again and
 // again): F hears a face ahead; FL / FR (angled) hear the corners of boxes beside the path at ~7 cm, so less.
 inline constexpr float k_probe_m_by[3] = {0.08f, 0.06f, 0.06f};  // F, FL, FR
 inline constexpr float k_exit_stop_m = 0.12f;              // leaving START: an echo this close -> fix spin there

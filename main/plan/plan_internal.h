@@ -10,13 +10,14 @@ namespace perabot::app {
 inline constexpr float k_in_place_enter_rad = 0.7854f;
 inline constexpr float k_robot_free_radius_m = 0.09f;  // cube completion never grows a cube onto the robot
 // Margins by relax level: obstacle inflation (half width 72 mm; 2.5 cm cells) and the clearance a turn on the spot needs.
-inline constexpr float k_inflation_m[3] = {geometry::trial1_obstacle_inflation_m, 0.072f, 0.070f};
+inline constexpr float k_inflation_m[3] = {geometry::trial1_obstacle_inflation_m, 0.070f, 0.070f};  // the floor: only turn room relaxes
 inline constexpr float k_turn_need_m[3] = {geometry::max_safe_turn_in_place_radius_m, 0.095f, 0.090f};
 
 // ---- state (plan_map.cpp)
 extern core::map_snapshot* s_comp_p;     // the snapshot with completed cubes (PSRAM)
 extern core::map_snapshot* s_inf_p;      // inflated (PSRAM)
 extern core::map_snapshot* s_cubes_p;    // completed, without the wall band (PSRAM)
+extern uint8_t* s_clear_p;               // each cell's distance to the margin (planning::compute_clearance)
 extern uint8_t* s_show_p;                // the map as the dashboard shows it (PSRAM)
 extern plan_msg* s_plan_p;               // the path it last sent (PSRAM)
 extern planning::astar_result s_astar;

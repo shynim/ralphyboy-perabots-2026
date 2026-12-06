@@ -136,6 +136,12 @@ inline constexpr int16_t map_evidence_min = -10;
 // Trial 1 v2 (6 Dec, after calibration A: black faces echo only face-on, the LiDAR never invents points): only
 // returns within 0.5 m of the LiDAR make obstacles (user: a small, sure scanning area).
 inline constexpr float map_max_range_m = 0.50f;          // further returns only clear, up to this
+// LiDAR noise filter (map_builder, 7 Dec: a lone ghost cell, seen every turn while still, latched as an obstacle):
+// keep a return only if 2 of its 4 nearest beams (1 deg apart) agree within max(2 cm, 5 % of the range). A face
+// seen at 60 deg off square at 0.5 m changes 1.5 cm per degree, so real faces pass.
+inline constexpr uint8_t lidar_min_support = 2u;
+inline constexpr float lidar_support_tol_m = 0.02f;
+inline constexpr float lidar_support_tol_rel = 0.05f;
 // Ultrasonic mapping (perception::sonar_placer, calibration B): echoes up to here only; a point is placed only when
 // pings from different headings agree on one flat face or one corner (the echo is the perpendicular distance to a
 // face within ~+-40 deg of the axis, not the range along the axis).

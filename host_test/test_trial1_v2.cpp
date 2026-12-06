@@ -4,6 +4,10 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "astar.h"
+#include "map_builder.h"
+#include "pose_history.h"
+#include "occupancy.h"
 #include "sonar_placer.h"
 #include "units.h"
 #include "wall_fix.h"
@@ -154,6 +158,110 @@ void test_sonar() {
         assert(placed == 0);
     }
 }
+// ---- keep-away: a 1 x 1 m box of unknown, a box A at (0.40..0.50, 0.55..0.65) right beside the straight line from
+// (0.15, 0.15) to (0.85, 0.90), box B far right. Without keep-away the path brushes A's margin; with it, it keeps off.
+float path_min_clear(const core::map_snapshot& raw, const float* x, const float* y, uint16_t n) {
+    float lo = 1e9f;
+    for (uint16_t i = 0u; i < n; ++i) lo = std::fmin(lo, planning::obstacle_clearance_m(raw, x[i], y[i], 0.5f));
+    return lo;
+}
+
+void test_keep_away() {
+    static core::map_snapshot raw{};
+    static core::map_snapshot inf{};
+    static uint8_t clear[config::tuning::max_grid_cells];
+    raw.cols = 40u;
+    raw.rows = 40u;
+    raw.cell_size_m = 0.025f;
+    raw.origin_x_m = 0.0f;
+    raw.origin_y_m = 0.0f;
+    for (int r = 0; r < 40; ++r) {
+        for (int c = 0; c < 40; ++c) {
+            const float x = (c + 0.5f) * 0.025f;
+            const float y = (r + 0.5f) * 0.025f;
+            const bool border = c == 0 || r == 0 || c == 39 || r == 39;
+            const bool a = x > 0.40f && x < 0.50f && y > 0.55f && y < 0.65f;
+            const bool b = x > 0.80f && x < 0.90f && y > 0.30f && y < 0.40f;
+            raw.grid[r * 40 + c] = (border || a || b) ? 2u : 0u;  // everything else unknown
+        }
+    }
+    static core::map_snapshot boxes{};  // the boxes alone, to measure the path against
+    boxes = raw;
+    for (int r = 0; r < 40; ++r) {
+        for (int c = 0; c < 40; ++c) {
+            if (c == 0 || r == 0 || c == 39 || r == 39) boxes.grid[r * 40 + c] = 0u;
+        }
+    }
+    perception::inflate_occupancy(raw, inf, 0.070f);
+    planning::compute_clearance(inf, clear);
+    const planning::keep_away keep{clear, 0.08f, 3.0f};
+    static float ox[300];
+    static float oy[300];
+    float res[2];
+    for (int k = 0; k < 2; ++k) {
+        const planning::keep_away* kp = (k == 1) ? &keep : nullptr;
+        const planning::astar_result a = planning::plan_astar_bounded(inf, 0.15f, 0.15f, 0.62f, 0.90f, 8000u, 0.05f, kp);
+        assert(a.found);
+        const uint16_t n = planning::smooth_path(inf, a.path_x, a.path_y, a.path_len, 0.025f, ox, oy, 256u, nullptr, kp);
+        res[k] = path_min_clear(boxes, ox, oy, n);
+        if (std::getenv("KEEP_DUMP")) for (uint16_t i = 0u; i < n; i += 4u) std::printf("  %.3f %.3f\n", ox[i], oy[i]);
+        std::printf("keep-away %s: %u A* cells, %u pts, closest to a box %.1f cm\n", k ? "on " : "off", a.path_len, n,
+                    res[k] * 100.0f);
+    }
+    assert(res[0] < 0.09f);   // the shortest path hugs A's margin
+    assert(res[1] > 0.10f && res[1] > res[0] + 0.04f);  // keep-away: through the open middle (goal 12 cm from A)
+}
+// ---- LiDAR noise filter: a still robot at (0.5, 0.5) facing +x sees a face 0.30 m ahead across -10..+10 deg, and
+// one ghost beam at +40 deg, 0.25 m, every turn (beams 1 deg apart, invalid elsewhere). The face is mapped, the
+// ghost is not; a 2-beam ghost is not either.
+void test_noise_filter() {
+    static perception::map_builder mb;
+    static estimation::pose_history hist;
+    perception::map_builder_params prm{};
+    prm.deskew = false;
+    assert(mb.init(0.0f, 0.0f, 0.025f, 40u, 40u, true, prm));
+    static core::lidar_sector sec{};
+    for (int turn = 0; turn < 12; ++turn) {
+        const uint64_t t = 100000u + static_cast<uint64_t>(turn) * 240000u;
+        core::pose p{};
+        p.timestamp_us = t;
+        p.x_m = 0.5f;
+        p.y_m = 0.5f;
+        hist.push(p);
+        sec = core::lidar_sector{};
+        sec.start_time_us = t - 1000u;
+        sec.end_time_us = t;
+        sec.rpm = 250.0f;
+        sec.point_count = 0u;
+        for (int d = -20; d <= 50; ++d) {  // one sector of 71 beams
+            const size_t i = sec.point_count++;
+            sec.angle_rad[i] = static_cast<float>(d) * core::k_deg_to_rad;
+            sec.range_m[i] = 0.0f;
+            sec.flags[i] = 0u;
+            if (d >= -10 && d <= 10) {
+                sec.range_m[i] = (0.30f - 0.007f) / std::cos(sec.angle_rad[i]);  // face x = 0.80 (LiDAR 7 mm ahead)
+                sec.flags[i] = 1u;
+            }
+            if (d == 40) { sec.range_m[i] = 0.25f; sec.flags[i] = 1u; }                       // lone ghost
+            if (d == 30 || d == 31) { sec.range_m[i] = 0.20f + 0.005f * (d - 30); sec.flags[i] = 1u; }  // 2-beam ghost
+        }
+        (void)mb.add_sector(sec, hist);
+    }
+    auto occ = [&](float x, float y) {
+        int c = 0;
+        int r = 0;
+        assert(mb.grid().world_to_cell(x, y, c, r));
+        return mb.grid().state(c, r) == perception::cell_state::cell_occupied;
+    };
+    const bool face = occ(0.80f, 0.50f) && occ(0.80f, 0.53f) && occ(0.80f, 0.47f);
+    const float gx = 0.507f + 0.25f * std::cos(0.698f);
+    const float gy = 0.5f + 0.25f * std::sin(0.698f);
+    const float hx = 0.507f + 0.20f * std::cos(0.524f);
+    const float hy = 0.5f + 0.20f * std::sin(0.524f);
+    std::printf("noise filter: face mapped %d, lone ghost mapped %d, 2-beam ghost mapped %d, dropped %u\n", face,
+                occ(gx, gy), occ(hx, hy), mb.stats().points_lone);
+    assert(face && !occ(gx, gy) && !occ(hx, hy));
+}
 }  // namespace
 
 int main() {
@@ -163,6 +271,8 @@ int main() {
     test_wall_fix(0.31f, 0.46f, -15.0f * core::k_deg_to_rad, -0.04f, 0.03f);
     test_wall_fix(0.28f, 0.42f, 12.0f * core::k_deg_to_rad, 0.05f, 0.05f);
     test_sonar();
+    test_keep_away();
+    test_noise_filter();
     std::printf("test_trial1_v2: all passed\n");
     return 0;
 }

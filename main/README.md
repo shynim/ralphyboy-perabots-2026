@@ -40,14 +40,14 @@ Where to change what:
 **What counts as an obstacle (the map):**
 - **LiDAR:** valid returns within **0.5 m** (`map_max_range_m`). It never invents points, but it sees black faces only face-on, so a missing cube is normal. Further points are shown only (grey, tag 251).
 - **Sonars (`perception::sonar_placer`):** echoes up to **0.15 m** only (`sonar_map_max_m`). An echo is the perpendicular distance to a face within ±42° of the axis, so one echo says nothing about where. A point is placed only when pings from **different headings** (taken while turning) agree on one flat face or one corner. Each ping uses the pose at its own time.
-- **No cube completion.** Cells are inflated by 9 cm; the outline of that area is the no-cross line (record 47 layer 2).
+- **No cube completion.** Cells are inflated by 7 cm; the outline of that area is the no-cross line (record 47 layer 2).
 
 **Phases:**
 - **rest:** 2 s, hands off. Mapping runs in the guess frame.
 - **exit:** follows a fixed arc out of START (6 cm straight, 60° right turn of radius 30 cm, 4 cm on). No turn on the spot near the start walls. A front echo under 12 cm cuts it short.
 - **spin (start):** one slow turn at about (0.30, 0.46). PERCEPT keeps the LiDAR points within 0.5 m.
-- **locating:** PLAN's `wall_fix` finds the left and bottom walls' face-on stretches and corrects x, y and heading. A new map starts in the trial frame, and the spin's points are replayed into it. No fix: one more spin, then it goes on from the guess.
-- **map:** 1 s still. **plan:** inflate 9 cm → A* to (1.10, 2.22) → `smooth_path`.
+- **locating:** PLAN's `wall_fix` finds the left and bottom walls' face-on stretches and corrects x, y and heading. A new, empty map starts in the trial frame: the spin's points are used for the fix only, never as obstacles. No fix: one more spin, then it goes on from the guess.
+- **map:** 1 s still. **plan:** inflate 7 cm → A* to (1.10, 2.22) → `smooth_path`.
 - **aim / drive:** as before. Front echoes slow it below 0.35 m. A confirmed F / FL / FR echo under **12 cm** → **probe**: stop, turn ±50° (scan phase, so the sonars can place it), replan. The same spot probed twice leaves a no-go mark.
 - **recover / door / settle / done:** as before (`plan_escape`, back up along the track, wiggle; turn to +x, through the door).
 

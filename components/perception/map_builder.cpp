@@ -33,6 +33,7 @@ bool map_builder::init(float origin_x_m, float origin_y_m, float cell_m, uint8_t
     p_ = params;
     stats_ = map_builder_stats{};
     last_n_ = 0u;
+    prev_n_ = 0u;
     return grid_.init(origin_x_m, origin_y_m, cell_m, cols, rows, border_walls);
 }
 
@@ -48,14 +49,47 @@ size_t map_builder::add_sector(const core::lidar_sector& sector, const estimatio
         end_pose = newest;
         have_end = true;
     }
+    auto valid = [&](size_t i) {
+        const float r = sector.range_m[i];
+        return (sector.flags[i] & k_flag_valid) != 0u && std::isfinite(r) && r >= config::tuning::lidar_min_range_m &&
+               r <= config::tuning::lidar_max_range_m;
+    };
+    // Noise filter: does beam i have min_support agreeing beams among its 4 nearest (+-2 deg)?
+    constexpr float k_max_gap_rad = 2.6f * core::k_deg_to_rad;
+    auto supported = [&](size_t i) {
+        const float r = sector.range_m[i];
+        const float a = sector.angle_rad[i];
+        const float tol = std::fmax(p_.support_tol_m, p_.support_tol_rel * r);
+        int cands = 0;
+        int agree = 0;
+        auto check = [&](float rj, float aj) {
+            if (std::fabs(core::wrap_angle_rad(aj - a)) > k_max_gap_rad) return;
+            ++cands;
+            if (std::fabs(rj - r) <= tol) ++agree;
+        };
+        for (int d = -2; d <= 2; ++d) {
+            if (d == 0) continue;
+            const long j = static_cast<long>(i) + d;
+            if (j >= 0 && j < static_cast<long>(n)) {
+                if (valid(static_cast<size_t>(j))) check(sector.range_m[j], sector.angle_rad[j]);
+                else if (std::fabs(core::wrap_angle_rad(sector.angle_rad[j] - a)) <= k_max_gap_rad) ++cands;
+            } else if (j < 0 && static_cast<long>(prev_n_) + j >= 0) {
+                const size_t k = static_cast<size_t>(static_cast<long>(prev_n_) + j);  // -1 -> newest carried
+                check(prev_r_[k], prev_a_[k]);
+            }
+        }
+        // At a sector's end the next beams are not here yet: one agreeing neighbour is enough there.
+        const int need = (cands >= 3) ? p_.min_support : 1;
+        return agree >= need;
+    };
     size_t used = 0u;
     for (size_t i = 0u; i < n; ++i) {
         const float range = sector.range_m[i];
-        if ((sector.flags[i] & k_flag_valid) == 0u || !std::isfinite(range) ||
-            range < config::tuning::lidar_min_range_m || range > config::tuning::lidar_max_range_m) {
+        if (!valid(i)) {
             ++stats_.points_invalid;
             continue;
         }
+        const bool keep = p_.min_support == 0u || supported(i);
         core::pose pp{};
         bool ok = false;
         if (p_.deskew) {
@@ -85,12 +119,36 @@ size_t map_builder::add_sector(const core::lidar_sector& sector, const estimatio
         const float a = pp.angle_rad + sector.angle_rad[i];
         const float px = lx + range * std::cos(a);
         const float py = ly + range * std::sin(a);
-        grid_.add_ray(lx, ly, px, py);
+        if (keep) {
+            grid_.add_ray(lx, ly, px, py);
+            ++used;
+        } else {
+            ++stats_.points_lone;  // a lone return: neither a hit nor a free ray
+        }
         last_x_[last_n_] = px;
         last_y_[last_n_] = py;
         last_r_[last_n_] = range;
+        last_k_[last_n_] = keep;
         ++last_n_;
-        ++used;
+    }
+    // Carry the last two valid beams into the next sector's filter.
+    uint8_t got = 0u;
+    float cr[2]{};
+    float ca[2]{};
+    for (size_t i = n; i > 0u && got < 2u; --i) {
+        if (!valid(i - 1u)) continue;
+        cr[got] = sector.range_m[i - 1u];
+        ca[got] = sector.angle_rad[i - 1u];
+        ++got;
+    }
+    if (got == 2u) {  // oldest first
+        prev_r_[0] = cr[1]; prev_a_[0] = ca[1];
+        prev_r_[1] = cr[0]; prev_a_[1] = ca[0];
+        prev_n_ = 2u;
+    } else if (got == 1u) {
+        if (prev_n_ == 2u) { prev_r_[0] = prev_r_[1]; prev_a_[0] = prev_a_[1]; prev_n_ = 1u; }
+        prev_r_[prev_n_] = cr[0]; prev_a_[prev_n_] = ca[0];
+        prev_n_ = static_cast<uint8_t>(prev_n_ + 1u);
     }
     stats_.points_used += static_cast<uint32_t>(used);
     return used;

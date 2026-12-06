@@ -1,7 +1,7 @@
 // PERCEPT task (core 0, 5 ms), Trial 1 v2. Sectors -> map_builder (pose at each point's time): returns within
 // map_max_range_m (0.5 m) make obstacles. During the start spin (s_collect) those points are also kept in the guess
-// frame (s_loc_x/y) for PLAN's wall fix; after the fix (new epoch) PLAN has moved them into the trial frame and they
-// are replayed into the new map. Sonar pings -> sonar_placer: a point only where pings from different headings agree
+// frame (s_loc_x/y) for PLAN's wall fix only: the new map after the fix (new epoch) starts empty, the spin's points
+// never make obstacles (7 Dec, user). Sonar pings -> sonar_placer: a point only where pings from different headings agree
 // (<= 0.15 m). Snapshots to PLAN every 200 ms, map rows (type 13) every 2 s, points (type 14: tag 0 mapped LiDAR,
 // 251 far LiDAR, 252 placed sonar, 253 sonar echo not placed, on its axis), the sensor-source layer (47 layer 1).
 #include <cmath>
@@ -25,6 +25,7 @@ void send_points(uint64_t now_us, uint8_t sector_seq, uint64_t sector_end_us) {
     const float* ys = nullptr;
     const size_t n = s_map.last_points(xs, ys);
     const float* rs = s_map.last_ranges();
+    const bool* kept = s_map.last_kept();
     core::telem_lidar_points rec[2]{};
     for (size_t k = 0u; k < 2u; ++k) {
         rec[k].sector_seq = sector_seq;
@@ -32,7 +33,7 @@ void send_points(uint64_t now_us, uint8_t sector_seq, uint64_t sector_end_us) {
         rec[k].t_us = static_cast<uint32_t>(sector_end_us);
     }
     for (size_t i = 0u; i < n; ++i) {
-        const size_t k = (rs[i] <= tuning::map_max_range_m) ? 0u : 1u;
+        const size_t k = (kept[i] && rs[i] <= tuning::map_max_range_m) ? 0u : 1u;  // grey: far or filtered out
         if (k == 1u && rs[i] > k_far_show_m) continue;
         core::telem_lidar_points& r = rec[k];
         r.xy_mm[2u * r.count] = static_cast<int16_t>(std::lround(xs[i] * 1000.0f));
@@ -56,9 +57,10 @@ void collect_points() {
     const float* ys = nullptr;
     const size_t m = s_map.last_points(xs, ys);
     const float* rs = s_map.last_ranges();
+    const bool* kept = s_map.last_kept();
     uint32_t n = s_loc_n.load();
     for (size_t i = 0u; i < m && n < k_loc_points; ++i) {
-        if (rs[i] > tuning::map_max_range_m) continue;
+        if (!kept[i] || rs[i] > tuning::map_max_range_m) continue;
         s_loc_x[n] = xs[i];
         s_loc_y[n] = ys[i];
         ++n;
@@ -195,14 +197,6 @@ void percept_task(void*) {
             s_placer.reset();
             last_snap_us = now_us;
             if (!have_map) (void)s_ch_percept.push_text(now_us, "map init FAILED");
-            // The start spin's points, moved into the trial frame by PLAN: replayed as rays from the spin centre.
-            if (have_map && s_loc_fixed.exchange(false) && s_loc_x != nullptr) {
-                const uint32_t n = s_loc_n.load();
-                for (uint32_t i = 0u; i < n; ++i) s_map.grid().add_ray(s_loc_cx, s_loc_cy, s_loc_x[i], s_loc_y[i]);
-                char line[48];
-                std::snprintf(line, sizeof(line), "map: %" PRIu32 " start-spin points replayed", n);
-                (void)s_ch_percept.push_text(now_us, line);
-            }
         }
 
         // New sector -> queue (copied: the triple buffer slot is reused); calibration recordings stream it raw.
