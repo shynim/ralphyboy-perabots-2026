@@ -6,6 +6,7 @@
 // The PC decoder (tools/telem_rx.py) mirrors every layout here: change both together.
 
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -31,6 +32,8 @@ enum class telem_record_type : uint8_t {
     path_sample = 12,
     map_row = 13,
     lidar_points = 14,
+    pose = 37,        // Robot-Dashboard PROTOCOL.md numbers (its Map tab draws these)
+    map_grid = 47,
 };
 
 // record_type 1: one CTRL tick. Pose fields stay 0 until the estimator runs in CTRL.
@@ -261,6 +264,10 @@ inline void telem_fill_map_row(const map_snapshot& m, uint16_t row, telem_map_ro
 // record_type 14: LiDAR points used for the map (after deskew), map frame, mm. Up to 10 per record.
 // tag != 0: calibration bench (step 6b-1) points in the RAW LiDAR frame instead (offset 0, sign +1),
 // tag = run << 4 | stance (1 = A, 2 = B); see tools/lidar_calib.py.
+// tag = 255: a planned path (step 7b), map frame, in path order; sector_seq = plan number (low byte), t_us = index of
+// the record's first point (tools/map_view.py, the dashboard's Bench view).
+// tag = 254: Trial 1 marks (map frame = trial frame): point 0 = the start pose found by the corner fit, point 1 =
+// a point 5 cm ahead of it (its heading), point 2 = the approach point, point 3 = the goal (maze entry).
 struct telem_lidar_points {
     uint16_t count;
     uint8_t sector_seq;       // low byte of map_builder's sector count
@@ -377,5 +384,68 @@ private:
     telem_frame_header header_{};
     alignas(8) uint8_t buf_[k_telem_frame_max_bytes]{};
 };
+
+// record_type 37: the fused pose in the trial frame (dashboard Map tab: arena.json trial_frames maps it).
+struct telem_pose {
+    float x_m;
+    float y_m;
+    float angle_rad;
+    float speed_mps;
+    float turn_rate_radps;
+    float quality;            // 0..1; 0 = not localised yet (the pose is the estimator's own frame)
+    uint8_t trial_id;
+    uint8_t mission_state;    // bench: its phase
+    uint8_t robot_mode;
+    uint8_t reserved0;
+    uint32_t seq;
+    uint32_t reserved[4];
+};
+static_assert(sizeof(telem_pose) == config::tuning::log_payload_bytes, "pose must fill the payload");
+
+// record_type 47: the occupancy grid in 128-cell chunks, 2 bits per cell: 0 unknown, 1 free, 2 occupied (LiDAR),
+// 3 inferred (occupied by cube completion or seen only by the ultrasonics). Cell n = row * cols + col, row 0 at
+// the origin (the grid's lower-left corner, trial frame), in bits 2 * (n % 16) of bits[n / 16 % 8].
+// flags b0 = the last chunk of a full pass.
+struct telem_map_grid {
+    uint16_t map_seq;
+    uint16_t first_cell;
+    uint8_t count;
+    uint8_t flags;
+    uint8_t trial;
+    uint8_t cols;
+    uint8_t rows;
+    uint8_t reserved0;
+    uint16_t cell_mm;
+    int16_t origin_x_mm;
+    int16_t origin_y_mm;
+    uint32_t bits[8];
+};
+static_assert(sizeof(telem_map_grid) == config::tuning::log_payload_bytes, "map grid must fill the payload");
+inline constexpr size_t k_telem_map_grid_cells = 128u;
+
+// Chunk `chunk` (128 cells) of a grid of cell codes 0..3 (`cells` = cols x rows, row-major). False past the end.
+inline bool telem_fill_map_grid(const uint8_t* cells, uint8_t cols, uint8_t rows, float cell_m, float origin_x_m,
+                                float origin_y_m, uint8_t trial, uint16_t map_seq, uint16_t chunk,
+                                telem_map_grid& out) noexcept {
+    const size_t total = static_cast<size_t>(cols) * rows;
+    const size_t first = static_cast<size_t>(chunk) * k_telem_map_grid_cells;
+    if (first >= total) return false;
+    out = telem_map_grid{};
+    const size_t n = (total - first < k_telem_map_grid_cells) ? total - first : k_telem_map_grid_cells;
+    out.map_seq = map_seq;
+    out.first_cell = static_cast<uint16_t>(first);
+    out.count = static_cast<uint8_t>(n);
+    out.flags = (first + n >= total) ? 1u : 0u;
+    out.trial = trial;
+    out.cols = cols;
+    out.rows = rows;
+    out.cell_mm = static_cast<uint16_t>(cell_m * 1000.0f + 0.5f);
+    out.origin_x_mm = static_cast<int16_t>(std::lround(origin_x_m * 1000.0f));
+    out.origin_y_mm = static_cast<int16_t>(std::lround(origin_y_m * 1000.0f));
+    for (size_t i = 0u; i < n; ++i) {
+        out.bits[i / 16u] |= static_cast<uint32_t>(cells[first + i] & 0x3u) << (2u * (i % 16u));
+    }
+    return true;
+}
 
 }  // namespace perabot::core

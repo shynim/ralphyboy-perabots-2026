@@ -24,6 +24,9 @@ namespace {
 
 #if defined(PERABOT_UDP_REAL)
 constexpr uint8_t k_beacon_magic[4] = {'P', 'B', 'T', 'B'};
+// "Where are you?" from tools/ota.py (the beacon stops once the dashboard is connected): answered to the sender.
+constexpr uint8_t k_query_magic[4] = {'P', 'B', 'T', 'Q'};
+constexpr uint8_t k_query_reply[4] = {'P', 'B', 'T', 'I'};
 constexpr uint8_t k_hello_magic[4] = {'P', 'B', 'T', 'H'};
 constexpr const char* k_tag = "udp_link";
 
@@ -180,6 +183,9 @@ void EspUdpLink::poll(uint64_t now_us) noexcept {
                 ESP_LOGI(k_tag, "PC " IPSTR " connected", IP2STR(&pip));
             }
             handle_hello(from.sin_addr.s_addr, ntohs(from.sin_port), now_us);
+        } else if (n >= 4 && std::memcmp(rx, k_query_magic, 4) == 0) {
+            (void)lwip_sendto(sock_, k_query_reply, sizeof(k_query_reply), 0, reinterpret_cast<sockaddr*>(&from),
+                              from_len);
         }
     }
 #endif

@@ -49,7 +49,8 @@ inline void grid_to_world(const core::map_snapshot& grid,
 
 inline bool is_blocked(const core::map_snapshot& grid, int c, int r) {
     const size_t idx = static_cast<size_t>(r) * static_cast<size_t>(grid.cols) + static_cast<size_t>(c);
-    return grid.grid[idx] == static_cast<uint8_t>(grid_cell_code::occupied);
+    // 3 = occupied but seen only by the ultrasonics (cell_unconfirmed): an obstacle all the same.
+    return grid.grid[idx] == static_cast<uint8_t>(grid_cell_code::occupied) || grid.grid[idx] == 3u;
 }
 
 inline float step_cost(const core::map_snapshot& grid, int c, int r, float move_dist) {
@@ -101,7 +102,9 @@ astar_result plan_astar_bounded(const core::map_snapshot& inflated_grid,
     }
 
     static float g_score[config::tuning::max_grid_cells];
-    static int came_from[config::tuning::max_grid_cells];
+    // int16: 10 KB less internal RAM than int (Trial 1 grid 4950 cells).
+    static_assert(config::tuning::max_grid_cells <= 32767u, "came_from holds cell indices in int16_t");
+    static int16_t came_from[config::tuning::max_grid_cells];
     static uint8_t state_flags[config::tuning::max_grid_cells];  // 0=unvisited, 1=open, 2=closed
 
     constexpr float k_inf = 1e30f;
@@ -188,7 +191,7 @@ astar_result plan_astar_bounded(const core::map_snapshot& inflated_grid,
             const float tentative_g = cur_g + step_cost(inflated_grid, nc, nr, d_cost[dir]);
             if (tentative_g < g_score[n_idx]) {
                 g_score[n_idx] = tentative_g;
-                came_from[n_idx] = best_idx;
+                came_from[n_idx] = static_cast<int16_t>(best_idx);
                 state_flags[n_idx] = 1u;
             }
         }
@@ -213,6 +216,9 @@ astar_result plan_astar_bounded(const core::map_snapshot& inflated_grid,
         trace = came_from[trace];
     }
 
+    if (trace != start_idx) {
+        return result;  // longer than max_path_points: a cut path would not start at the robot, so no path
+    }
     for (uint16_t i = 0u; i < count; ++i) {
         result.path_x[i] = rev_x[count - 1u - i];
         result.path_y[i] = rev_y[count - 1u - i];
@@ -241,6 +247,82 @@ bool line_of_sight(const core::map_snapshot& grid, float x0, float y0, float x1,
 
 }  // namespace
 
+float obstacle_clearance_m(const core::map_snapshot& obstacles, float x_m, float y_m, float cap_m,
+                           float* near_x_m, float* near_y_m) {
+    if (obstacles.cell_size_m <= 0.0f) {
+        return cap_m;
+    }
+    const float cell = obstacles.cell_size_m;
+    const float half = 0.5f * cell;
+    const int reach = static_cast<int>(std::ceil(cap_m / cell)) + 1;
+    const int c0 = static_cast<int>(std::floor((x_m - obstacles.origin_x_m) / cell));
+    const int r0 = static_cast<int>(std::floor((y_m - obstacles.origin_y_m) / cell));
+    float best = cap_m;
+    for (int r = r0 - reach; r <= r0 + reach; ++r) {
+        for (int c = c0 - reach; c <= c0 + reach; ++c) {
+            if (c < 0 || r < 0 || c >= static_cast<int>(obstacles.cols) || r >= static_cast<int>(obstacles.rows) ||
+                !is_blocked(obstacles, c, r)) {
+                continue;
+            }
+            float cx = 0.0f;
+            float cy = 0.0f;
+            grid_to_world(obstacles, c, r, cx, cy);
+            const float qx = std::fmin(std::fmax(x_m, cx - half), cx + half);  // nearest point of the cell
+            const float qy = std::fmin(std::fmax(y_m, cy - half), cy + half);
+            const float d = std::hypot(x_m - qx, y_m - qy);
+            if (d < best) {
+                best = d;
+                if (near_x_m != nullptr) *near_x_m = qx;
+                if (near_y_m != nullptr) *near_y_m = qy;
+            }
+        }
+    }
+    return best;
+}
+
+namespace {
+
+float turn_at(const float* x, const float* y, uint16_t i) {
+    const float h1 = std::atan2(y[i] - y[i - 1u], x[i] - x[i - 1u]);
+    const float h2 = std::atan2(y[i + 1u] - y[i], x[i + 1u] - x[i]);
+    return std::fabs(core::wrap_angle_rad(h2 - h1));
+}
+
+// Moves sharp corners of the kept points clear of the obstacles (see pivot_rule).
+void clear_pivots(const core::map_snapshot& inflated_grid, const pivot_rule& rule, float* kx, float* ky, uint16_t nk) {
+    constexpr float k_extra_m = 0.003f;
+    constexpr int k_tries = 4;
+    for (uint16_t i = 1u; i + 1u < nk; ++i) {
+        if (turn_at(kx, ky, i) <= rule.sharp_rad) {
+            continue;
+        }
+        float px = kx[i];
+        float py = ky[i];
+        for (int t = 0; t < k_tries; ++t) {
+            float qx = px;
+            float qy = py;
+            const float cl = obstacle_clearance_m(*rule.obstacles, px, py, rule.radius_m + 0.05f, &qx, &qy);
+            if (cl >= rule.radius_m) {
+                break;
+            }
+            const float d = std::hypot(px - qx, py - qy);
+            if (d < 1e-4f) {
+                break;  // on an obstacle: no direction to move
+            }
+            px += (px - qx) / d * (rule.radius_m - cl + k_extra_m);
+            py += (py - qy) / d * (rule.radius_m - cl + k_extra_m);
+        }
+        if (obstacle_clearance_m(*rule.obstacles, px, py, rule.radius_m + 0.05f) >= rule.radius_m &&
+            line_of_sight(inflated_grid, kx[i - 1u], ky[i - 1u], px, py) &&
+            line_of_sight(inflated_grid, px, py, kx[i + 1u], ky[i + 1u])) {
+            kx[i] = px;
+            ky[i] = py;
+        }
+    }
+}
+
+}  // namespace
+
 uint16_t smooth_path(const core::map_snapshot& inflated_grid,
                      const float* in_x_m,
                      const float* in_y_m,
@@ -248,7 +330,8 @@ uint16_t smooth_path(const core::map_snapshot& inflated_grid,
                      float step_m,
                      float* out_x_m,
                      float* out_y_m,
-                     uint16_t max_out) {
+                     uint16_t max_out,
+                     const pivot_rule* pivots) {
     if (n == 0u || max_out == 0u || in_x_m == nullptr || in_y_m == nullptr) {
         return 0u;
     }
@@ -265,9 +348,19 @@ uint16_t smooth_path(const core::map_snapshot& inflated_grid,
         i = j;
     }
 
+    static float kx[config::tuning::max_path_points];
+    static float ky[config::tuning::max_path_points];
+    for (uint16_t k = 0u; k < nk; ++k) {
+        kx[k] = in_x_m[keep[k]];
+        ky[k] = in_y_m[keep[k]];
+    }
+    if (pivots != nullptr && pivots->obstacles != nullptr) {
+        clear_pivots(inflated_grid, *pivots, kx, ky, nk);
+    }
+
     float total = 0.0f;
     for (uint16_t k = 1u; k < nk; ++k) {
-        total += std::hypot(in_x_m[keep[k]] - in_x_m[keep[k - 1u]], in_y_m[keep[k]] - in_y_m[keep[k - 1u]]);
+        total += std::hypot(kx[k] - kx[k - 1u], ky[k] - ky[k - 1u]);
     }
     float step = (step_m > 1e-3f) ? step_m : 0.025f;
     // Points: one per step plus one per kept point (each segment ends on its corner).
@@ -277,14 +370,14 @@ uint16_t smooth_path(const core::map_snapshot& inflated_grid,
     }
 
     uint16_t out = 0u;
-    out_x_m[out] = in_x_m[keep[0]];
-    out_y_m[out] = in_y_m[keep[0]];
+    out_x_m[out] = kx[0];
+    out_y_m[out] = ky[0];
     ++out;
     for (uint16_t k = 1u; k < nk && out < max_out; ++k) {
-        const float x0 = in_x_m[keep[k - 1u]];
-        const float y0 = in_y_m[keep[k - 1u]];
-        const float x1 = in_x_m[keep[k]];
-        const float y1 = in_y_m[keep[k]];
+        const float x0 = kx[k - 1u];
+        const float y0 = ky[k - 1u];
+        const float x1 = kx[k];
+        const float y1 = ky[k];
         const int parts = static_cast<int>(std::ceil(std::hypot(x1 - x0, y1 - y0) / (step * 1.0001f)));
         for (int p = 1; p <= parts && out < max_out; ++p) {
             const float f = static_cast<float>(p) / static_cast<float>(parts);
@@ -294,6 +387,63 @@ uint16_t smooth_path(const core::map_snapshot& inflated_grid,
         }
     }
     return out;
+}
+
+uint16_t first_blocked_point(const core::map_snapshot& inflated_grid,
+                             const float* x_m,
+                             const float* y_m,
+                             uint16_t n,
+                             uint16_t from) {
+    if (x_m == nullptr || y_m == nullptr) {
+        return n;
+    }
+    for (uint16_t k = from; k < n; ++k) {
+        const uint16_t a = (k > 0u) ? static_cast<uint16_t>(k - 1u) : 0u;
+        if (!line_of_sight(inflated_grid, x_m[a], y_m[a], x_m[k], y_m[k])) {
+            return k;
+        }
+    }
+    return n;
+}
+
+bool escape_start(const core::map_snapshot& inflated_grid,
+                  float x_m,
+                  float y_m,
+                  float max_m,
+                  float& out_x_m,
+                  float& out_y_m) {
+    int c0 = 0;
+    int r0 = 0;
+    if (!world_to_grid(inflated_grid, x_m, y_m, c0, r0)) {
+        return false;
+    }
+    if (!is_blocked(inflated_grid, c0, r0)) {
+        out_x_m = x_m;
+        out_y_m = y_m;
+        return true;
+    }
+    const int reach = static_cast<int>(std::ceil(max_m / inflated_grid.cell_size_m));
+    float best = max_m;
+    bool found = false;
+    for (int r = r0 - reach; r <= r0 + reach; ++r) {
+        for (int c = c0 - reach; c <= c0 + reach; ++c) {
+            if (c < 0 || r < 0 || c >= static_cast<int>(inflated_grid.cols) || r >= static_cast<int>(inflated_grid.rows) ||
+                is_blocked(inflated_grid, c, r)) {
+                continue;
+            }
+            float cx = 0.0f;
+            float cy = 0.0f;
+            grid_to_world(inflated_grid, c, r, cx, cy);
+            const float d = std::hypot(cx - x_m, cy - y_m);
+            if (d <= best) {
+                best = d;
+                out_x_m = cx;
+                out_y_m = cy;
+                found = true;
+            }
+        }
+    }
+    return found;
 }
 
 void plan_gap_fallback(const core::pose& robot_pose,

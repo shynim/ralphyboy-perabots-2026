@@ -6,6 +6,7 @@
 #   tools/debug.sh                     build + flash + monitor (port auto-found, see idf_env.sh)
 #   tools/debug.sh build               build only
 #   tools/debug.sh -p /dev/cu.X flash  other port
+#   tools/debug.sh ota                 build + upload over WiFi (tools/ota.py; robot idle, same hotspot, no cable)
 #
 # Competition build (no radio) stays the plain: idf.py -p "$PERABOT_PORT" flash monitor
 # no "set -u": the IDF activation script reads unset variables
@@ -33,6 +34,10 @@ if ! grep -q "CONFIG_PERABOT_TELEM_WIFI 1" build_debug/config/sdkconfig.h; then
     exit 1
 fi
 echo "debug build OK: WiFi telemetry is in this firmware."
+
+if [ "${actions[0]}" = ota ]; then
+    exec python3 "$root/tools/ota.py" --bin build_debug/perabot.bin
+fi
 
 rest=()
 for a in "${actions[@]}"; do [ "$a" != build ] && rest+=("$a"); done

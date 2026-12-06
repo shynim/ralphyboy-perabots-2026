@@ -29,10 +29,27 @@ astar_result plan_astar_bounded(const core::map_snapshot& inflated_grid,
                               uint32_t max_expanded_nodes);
 
 /**
+ * @brief Distance from a point to the nearest occupied cell's edge, capped at cap_m. The nearest point of that cell
+ * goes to near_x/near_y (unchanged when nothing is within cap_m).
+ */
+float obstacle_clearance_m(const core::map_snapshot& obstacles, float x_m, float y_m, float cap_m,
+                           float* near_x_m = nullptr, float* near_y_m = nullptr);
+
+// Optional rule for smooth_path: straightening puts every corner on the margin's edge, but a corner sharper than
+// sharp_rad is a stop and turn on the spot, which sweeps radius_m. Such corners are moved away from the nearest
+// obstacle (in `obstacles`, the grid before inflation) until radius_m clear, if both segments stay clear.
+struct pivot_rule {
+    const core::map_snapshot* obstacles;
+    float radius_m;
+    float sharp_rad;
+};
+
+/**
  * @brief Straightens an A* cell path: from each kept point, jumps to the furthest later point in straight line of
  * sight on the inflated grid (no occupied cell on the segment), so 8-connected 45 deg zig-zags become one straight
  * segment and the robot turns on the spot only where it has to. The kept points are then resampled every step_m
- * (wider if the path would not fit max_out). Returns the output count; 0 if n == 0.
+ * (wider if the path would not fit max_out). With a pivot_rule, sharp corners are then moved clear (see pivot_rule).
+ * Returns the output count; 0 if n == 0.
  */
 uint16_t smooth_path(const core::map_snapshot& inflated_grid,
                      const float* in_x_m,
@@ -41,7 +58,32 @@ uint16_t smooth_path(const core::map_snapshot& inflated_grid,
                      float step_m,
                      float* out_x_m,
                      float* out_y_m,
-                     uint16_t max_out);
+                     uint16_t max_out,
+                     const pivot_rule* pivots = nullptr);
+
+/**
+ * @brief Replan check: the first path point at or after `from` whose segment from the point before crosses an occupied
+ * cell (or leaves the map) on the inflated grid; n if the rest of the path is clear.
+ */
+uint16_t first_blocked_point(const core::map_snapshot& inflated_grid,
+                             const float* x_m,
+                             const float* y_m,
+                             uint16_t n,
+                             uint16_t from);
+
+/**
+ * @brief Where A* should start when the robot stands inside the margin (a pose a few mm in after passing a cube at
+ * the margin's edge, or a map that grew around it): the centre of the nearest free cell within max_m, so the path
+ * first backs out of the margin, away from the obstacle. The caller puts the robot's own position in front of the
+ * path. Returns false if there is no free cell that close (the robot is truly boxed in). A free start is returned
+ * unchanged.
+ */
+bool escape_start(const core::map_snapshot& inflated_grid,
+                  float x_m,
+                  float y_m,
+                  float max_m,
+                  float& out_x_m,
+                  float& out_y_m);
 
 /**
  * @brief Computes a fallback steering waypoint toward the open sector nearest the goal bearing.

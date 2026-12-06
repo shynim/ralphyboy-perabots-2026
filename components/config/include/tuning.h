@@ -90,7 +90,19 @@ inline constexpr float pose_corr_max_step_rad = 0.00872665f;  // ~0.5 deg per ti
 inline constexpr float imu_slip_rate_diff_radps = 0.60f;
 inline constexpr float wall_line_min_dist_m = 0.09f;
 inline constexpr float sonar_min_range_m = 0.02f;
-inline constexpr float sonar_max_range_m = 0.30f;    // trusted range; longer echoes are reported as no_echo
+inline constexpr float sonar_max_range_m = 0.60f;    // listening range (8a+: mapping + slow-down); longer = no_echo
+inline constexpr float sonar_start_fix_max_m = 0.30f;  // the START fix models echoes this far only (cubes beyond)
+inline constexpr float sonar_half_beam_rad = 0.26f;  // ~15 deg: the first echo comes from the nearest surface in this cone
+inline constexpr float sonar_half_beam_lo_rad = 0.17f;  // the real beam is not measured: the START fix allows
+inline constexpr float sonar_half_beam_hi_rad = 0.35f;  // 10-20 deg half beam
+// Ultrasonic filter + fusion (8a+, perception::sonar_filter / fuse_sonar_echo). One echo is never trusted: it must
+// agree with the previous ones (range change explained by the robot's own motion along the beam).
+inline constexpr float sonar_agree_m = 0.03f;          // consecutive echoes this close (after motion) agree
+inline constexpr uint8_t sonar_confirm_count = 3u;     // ... this many in a row = a confirmed echo
+inline constexpr float sonar_fuse_near_m = 0.35f;      // confirmed echoes up to here: weight 2 on the map
+inline constexpr int16_t sonar_fuse_weight_near = 2;
+inline constexpr int16_t sonar_fuse_weight_far = 1;    // farther: wide arc, half the weight
+inline constexpr int16_t sonar_lidar_free_evidence = -3;  // a cell the LiDAR saw through 3+ times is free
 inline constexpr uint32_t qtr_max_pulse_us = 2500u;
 inline constexpr uint8_t qtr_junction_confirm_sweeps = 3u;
 inline constexpr uint8_t maze_wall_vote_threshold = 3u;
@@ -135,12 +147,14 @@ inline constexpr float min_stack_free_ratio = 0.25f;
 inline constexpr size_t pose_history_capacity = 256u;
 inline constexpr size_t max_sector_points = 120u;
 inline constexpr size_t max_sector_packets = 30u;
-inline constexpr size_t max_path_points = 128u;
-inline constexpr size_t max_grid_cells = 4900u;  // 49 x 98 = 4802
+// A path across the Trial 1 field (2.44 m, winding between cube rows) is 150+ A* cells of 25 mm.
+inline constexpr size_t max_path_points = 256u;
+inline constexpr size_t max_grid_cells = 5000u;  // Trial 1: 50 x 99 = 4950 (geometry.h)
 inline constexpr size_t log_record_bytes = 64u;
 inline constexpr size_t log_payload_bytes = 48u;
 inline constexpr size_t task_log_ring_capacity = 128u;
 inline constexpr uint16_t telem_udp_port = 47269u;  // robot and PC both use this port
+inline constexpr uint16_t ota_http_port = 8032u;     // debug builds: OTA upload server (tools/ota.py)
 inline constexpr uint32_t telem_ctrl_decimation = 2u;  // CTRL snapshot every 2nd tick = 100 Hz
 
 }  // namespace perabot::config::tuning

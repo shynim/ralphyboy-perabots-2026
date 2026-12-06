@@ -103,13 +103,31 @@ inline constexpr float colour_sensor_y_m = 0.0f;
 // ---------------------------------------------------------------------------
 // Arena dimensions & cell geometry
 // ---------------------------------------------------------------------------
-inline constexpr float trial1_field_width_m = 1.22f;
-inline constexpr float trial1_field_length_m = 2.44f;
-inline constexpr float trial1_goal_x_m = 0.61f;
-inline constexpr float trial1_goal_y_m = 2.20f;
+// Trial 1 frame = the arena frame of the dashboard's arena.json: origin at the outer corner of the START square
+// (bottom-left of Section 1, where the left and bottom walls meet), +x across toward Section 2, +y along the field.
+// Rulebook final round 2.1-2.2, Figure 1 (positions marked approx are read off the figure: measure the real arena).
+inline constexpr float trial1_field_width_m = 1.22f;     // x: left wall 0 .. Section 1 / 2 wall 1.22
+inline constexpr float trial1_field_length_m = 2.44f;    // y: bottom wall 0 .. top wall 2.44
+inline constexpr float trial1_start_square_m = 0.25f;    // START: 25 x 25 cm in the corner (0, 0)
+// The way out: a 25 cm door in the x = 1.22 wall onto the maze entry marker (approx: door y 2.095 .. 2.345, entry
+// zone x 1.226 .. 1.324). The planner aims short of the wall, the robot turns to +x there and drives through.
+inline constexpr float trial1_door_y0_m = 2.095f;
+inline constexpr float trial1_door_y1_m = 2.345f;
+inline constexpr float trial1_approach_x_m = 1.10f;      // A* goal: 12 cm before the wall, door centre
+inline constexpr float trial1_goal_x_m = 1.275f;         // end: robot centre on the maze entry marker
+inline constexpr float trial1_goal_y_m = 2.22f;
+// Map: one 25 mm cell beyond each wall, so the fixed border cells lie just outside the field and their inner edge is
+// the wall face (the planner's margin is then measured from the real wall). 50 x 99 = 4950 cells.
 inline constexpr float trial1_grid_cell_m = 0.025f;
-inline constexpr uint8_t trial1_grid_cols = 49u;
-inline constexpr uint8_t trial1_grid_rows = 98u;
+inline constexpr float trial1_grid_origin_x_m = -0.025f;
+inline constexpr float trial1_grid_origin_y_m = -0.025f;
+inline constexpr uint8_t trial1_grid_cols = 50u;
+inline constexpr uint8_t trial1_grid_rows = 99u;
+// Robot footprint for wall checks (conservative box around the CAD outline: front plate 90 mm, open gripper 105 mm
+// behind the axle, wheels 70 mm either side).
+inline constexpr float footprint_front_m = 0.090f;
+inline constexpr float footprint_rear_m = 0.105f;
+inline constexpr float footprint_half_width_m = 0.072f;
 inline constexpr float trial1_obstacle_inflation_m = 0.090f;
 inline constexpr float trial1_cube_size_m = 0.100f;  // rulebook: fixed 10 cm cubes (perception::complete_cubes)
 

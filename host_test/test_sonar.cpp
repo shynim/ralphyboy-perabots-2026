@@ -68,7 +68,7 @@ void test_ranges_window_and_isolation() {
 
     r.sonar.step(t0);  // F pinged
     r.pulse(F, t0 + 450u, 1166u);  // 0.20 m
-    r.sonar.step(t0 + 5000u);
+    r.sonar.step(t0 + 7000u);
     core::sonar_sample f = r.sonar.latest(F);
     assert(f.status == core::sample_status::ok && !f.no_echo);
     assert(std::fabs(f.range_m - 0.20f) < 0.005f);
@@ -80,18 +80,18 @@ void test_ranges_window_and_isolation() {
     r.sonar.step(t0 + 48999u);
     assert(r.sonar.latest(L).seq == 0u);
 
-    // L pinged at +50 ms. Echo pin stays high past the window: nothing within 0.30 m.
+    // L pinged at +50 ms. Echo pin stays high past the window: nothing within 0.60 m.
     const uint64_t tl = t0 + 50000u;
     r.sonar.step(tl);
     r.rise(L, tl + 500u);
-    r.sonar.step(tl + 4000u);  // still inside the decide window: no verdict yet
+    r.sonar.step(tl + 6000u);  // still inside the decide window: no verdict yet
     assert(r.sonar.latest(L).seq == 0u);
-    r.sonar.step(tl + 5000u);
+    r.sonar.step(tl + 7000u);
     core::sonar_sample l = r.sonar.latest(L);
     assert(l.seq == 1u && l.status == core::sample_status::no_echo && l.no_echo && l.range_m == 0.0f);
     assert(r.sonar.health(L).state == core::health_state::health_ok);  // nothing near is normal
-    // The far echo ends later (1.0 m): already decided, ignored.
-    r.fall(L, tl + 500u + 5830u);
+    // The far echo ends later (1.18 m): already decided, ignored.
+    r.fall(L, tl + 500u + 6900u);
     r.sonar.step(tl + 10000u);
     assert(r.sonar.latest(L).seq == 1u);
 
@@ -101,17 +101,17 @@ void test_ranges_window_and_isolation() {
     assert(r.sonar.debug_info(F).ping_gap_us == 0u);
     r.pulse(FL, tr + 300u, 900u);
     r.pulse(R, tr + 400u, 1500u);  // 0.257 m
-    r.sonar.step(tr + 5000u);
+    r.sonar.step(tr + 7000u);
     assert(r.sonar.latest(R).status == core::sample_status::ok);
     assert(std::fabs(r.sonar.latest(R).range_m - 0.257f) < 0.005f);
     assert(r.sonar.debug_info(R).ping_gap_us == 50000u);
     assert(r.sonar.latest(FL).seq == 0u);
 
-    // F again at +150 ms: echo just past 0.30 m (1800 us) is reported as no_echo, not a range.
+    // F again at +150 ms: echo just past 0.60 m (3550 us) is reported as no_echo, not a range.
     const uint64_t tf = t0 + 150000u;
     r.sonar.step(tf);
-    r.pulse(F, tf + 450u, 1800u);
-    r.sonar.step(tf + 5000u);
+    r.pulse(F, tf + 450u, 3550u);
+    r.sonar.step(tf + 7000u);
     f = r.sonar.latest(F);
     assert(f.seq == 2u && f.status == core::sample_status::no_echo && f.range_m == 0.0f);
 
@@ -121,7 +121,7 @@ void test_ranges_window_and_isolation() {
     r.sonar.step(tfl + 1000u);
     assert(r.sonar.latest(FL).seq == 0u);
     r.pulse(FL, tfl + 2000u, 583u);  // 0.10 m
-    r.sonar.step(tfl + 5000u);
+    r.sonar.step(tfl + 7000u);
     assert(r.sonar.latest(FL).seq == 1u && r.sonar.latest(FL).status == core::sample_status::ok);
     assert(std::fabs(r.sonar.latest(FL).range_m - 0.10f) < 0.005f);
 
@@ -129,7 +129,7 @@ void test_ranges_window_and_isolation() {
     const uint64_t tfr = t0 + 250000u;
     r.sonar.step(tfr);
     r.fall(FR, tfr + 200u);  // fall with no rise since arm: ignored by the capture
-    r.sonar.step(tfr + 5000u);
+    r.sonar.step(tfr + 7000u);
     assert(r.sonar.latest(FR).status == core::sample_status::error);  // module never answered this trigger
 }
 
@@ -139,7 +139,7 @@ void test_no_response_and_busy() {
     // No sensor answers: echo pins never rise -> error, health_failed after 3 in a row.
     for (int slot = 0; slot < 18; ++slot, t += 50000u) {
         r.sonar.step(t);
-        r.sonar.step(t + 5000u);
+        r.sonar.step(t + 7000u);
     }
     for (uint8_t id : {FL, FR, L, R}) {
         assert(r.sonar.latest(id).status == core::sample_status::error);
@@ -147,11 +147,11 @@ void test_no_response_and_busy() {
     }
     // A good answer clears the streak.
     r.sonar.step(t);  // slot 18 = F
-    r.sonar.step(t + 5000u);
+    r.sonar.step(t + 7000u);
     t += 50000u;
     r.sonar.step(t);  // L
     r.pulse(L, t + 500u, 1000u);
-    r.sonar.step(t + 5000u);
+    r.sonar.step(t + 7000u);
     assert(r.sonar.health(L).state == core::health_state::health_ok);
     t += 50000u;
 
@@ -162,7 +162,7 @@ void test_no_response_and_busy() {
     assert(r.bus.writes_ == writes_before);  // no trigger write
     assert(r.sonar.latest(R).status == core::sample_status::stuck && r.sonar.latest(R).stuck);
     r.fall(R, t + 3000u);
-    r.sonar.step(t + 5000u);
+    r.sonar.step(t + 7000u);
     assert(r.sonar.latest(R).status == core::sample_status::stuck);  // nothing new was published
 }
 

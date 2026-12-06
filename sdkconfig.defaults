@@ -39,6 +39,9 @@ CONFIG_COMPILER_CXX_EXCEPTIONS=n
 CONFIG_COMPILER_CXX_RTTI=n
 
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
-# Partition table: our partitions.csv (3 MB factory app, coredump, 12.6 MB storage)
+# Partition table: our partitions.csv (two 3 MB app slots for OTA, coredump, 9.6 MB storage)
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# OTA safety: an uploaded image that reboots before confirming itself (ota_mark_valid) falls back to the previous one.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

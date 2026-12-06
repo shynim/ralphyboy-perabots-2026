@@ -216,7 +216,9 @@ void inflate_occupancy(const core::map_snapshot& src,
 
     for (int r = 0; r < static_cast<int>(src.rows); ++r) {
         for (int c = 0; c < static_cast<int>(src.cols); ++c) {
-            if (src.grid[cell_index(src, c, r)] != static_cast<uint8_t>(cell_state::cell_occupied)) {
+            const uint8_t v = src.grid[cell_index(src, c, r)];
+            if (v != static_cast<uint8_t>(cell_state::cell_occupied) &&
+                v != static_cast<uint8_t>(cell_state::cell_unconfirmed)) {  // sonar-only cells are obstacles too
                 continue;
             }
             const int r_min = (r - radius_cells < 0) ? 0 : (r - radius_cells);

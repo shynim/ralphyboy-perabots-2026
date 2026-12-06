@@ -53,16 +53,16 @@ inline constexpr uint64_t btn_long_press_us = 1000000ull;     // 1 s
 inline constexpr uint64_t btn_cal_hold_us = 2000000ull;       // 2 s
 inline constexpr uint64_t qtr_charge_pulse_us = 10ull;
 
-// Sonars fire one at a time. The range limit (tuning::sonar_max_range_m = 0.30 m) only shortens our own
-// listening window (~1.75 ms of echo). The gap between two pings is set by the room: the previous ping keeps
+// Sonars fire one at a time. The range limit (tuning::sonar_max_range_m = 0.60 m) only shortens our own
+// listening window (~3.5 ms of echo). The gap between two pings is set by the room: the previous ping keeps
 // echoing off walls metres away (HC-SR04 hears up to ~4 m = 23.3 ms of travel). The HC-SR04 datasheet asks
 // for 60 ms between pings; 50 ms is the chosen compromise (2x the acoustic minimum, still a usable rate).
 inline constexpr uint64_t sonar_ping_gap_min_us = 49000ull;    // hard minimum, trigger to trigger
 inline constexpr uint64_t sonar_slot_period_us = 50000ull;     // nominal: first 5 ms SENSOR_IO wake after the minimum
 inline constexpr uint64_t sonar_cycle_period_us = 300000ull;   // 6 slots: front every ~150 ms, others every ~300 ms
-// Result decided this long after the trigger: echo rise (~0.5 ms incl. the I2C trigger) + 1.75 ms max echo +
+// Result decided this long after the trigger: echo rise (~0.5 ms incl. the I2C trigger) + 3.5 ms max echo +
 // margin. Still high then = nothing within range; never went high = sensor not responding.
-inline constexpr uint64_t sonar_decide_after_us = 4500ull;
+inline constexpr uint64_t sonar_decide_after_us = 6500ull;
 inline constexpr size_t sonar_schedule_len = 6u;
 
 inline constexpr float lidar_byte_time_us = 86.8f;            // ~1 / (115200 / 10)

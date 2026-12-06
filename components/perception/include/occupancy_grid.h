@@ -38,11 +38,19 @@ public:
 
     // One LiDAR beam in the map frame: sensor at (sx, sy), return at (px, py).
     void add_ray(float sx_m, float sy_m, float px_m, float py_m) noexcept;
+    // An ultrasonic echo at (x, y): evidence only (a cone cannot clear cells), weight instead of hit. The cell is not
+    // marked as seen by the LiDAR, so mark_unconfirmed snapshots show it as cell_unconfirmed.
+    void add_point_hit(float x_m, float y_m, int16_t weight) noexcept;
+    // Make a border cell an ordinary cell again (Trial 1: the door in the right wall).
+    void clear_fixed(int col, int row) noexcept;
 
     cell_state state(int col, int row) const noexcept;
     int16_t evidence(int col, int row) const noexcept;
+    // A fixed border cell (Trial 1: the field's walls); outside the map counts as fixed.
+    bool fixed(int col, int row) const noexcept;
     bool world_to_cell(float x_m, float y_m, int& col, int& row) const noexcept;
-    void snapshot(core::map_snapshot& out, uint64_t now_us) noexcept;  // seq counts snapshots
+    // seq counts snapshots. mark_unconfirmed: occupied cells the LiDAR never hit are written as cell_unconfirmed.
+    void snapshot(core::map_snapshot& out, uint64_t now_us, bool mark_unconfirmed = false) noexcept;
 
     uint8_t cols() const noexcept { return cols_; }
     uint8_t rows() const noexcept { return rows_; }
@@ -54,6 +62,7 @@ public:
 private:
     static constexpr uint8_t k_seen = 0x01u;
     static constexpr uint8_t k_fixed = 0x02u;
+    static constexpr uint8_t k_lidar = 0x04u;  // a LiDAR return landed here
 
     size_t index(int col, int row) const noexcept {
         return static_cast<size_t>(row) * cols_ + static_cast<size_t>(col);

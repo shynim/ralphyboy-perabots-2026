@@ -34,6 +34,12 @@ bool occupancy_grid::init(float origin_x_m, float origin_y_m, float cell_m, uint
     return true;
 }
 
+void occupancy_grid::clear_fixed(int col, int row) noexcept {
+    if (col < 0 || row < 0 || col >= cols_ || row >= rows_) return;
+    bits_[index(col, row)] = 0u;
+    ev_[index(col, row)] = 0;
+}
+
 bool occupancy_grid::world_to_cell(float x_m, float y_m, int& col, int& row) const noexcept {
     if (cols_ == 0u) {
         return false;
@@ -128,10 +134,25 @@ void occupancy_grid::add_ray(float sx_m, float sy_m, float px_m, float py_m) noe
             if ((bits_[k] & k_fixed) == 0u) {
                 const int v = ev_[k] + p_.hit;
                 ev_[k] = static_cast<int8_t>((v > p_.max_evidence) ? p_.max_evidence : v);
-                bits_[k] |= k_seen;
+                bits_[k] |= k_seen | k_lidar;
             }
         }
     }
+}
+
+void occupancy_grid::add_point_hit(float x_m, float y_m, int16_t weight) noexcept {
+    int c = 0;
+    int r = 0;
+    if (cols_ == 0u || !world_to_cell(x_m, y_m, c, r)) {
+        return;
+    }
+    const size_t k = index(c, r);
+    if ((bits_[k] & k_fixed) != 0u) {
+        return;
+    }
+    const int v = ev_[k] + weight;
+    ev_[k] = static_cast<int8_t>((v > p_.max_evidence) ? p_.max_evidence : ((v < p_.min_evidence) ? p_.min_evidence : v));
+    bits_[k] |= k_seen;
 }
 
 cell_state occupancy_grid::state(int col, int row) const noexcept {
@@ -148,6 +169,13 @@ cell_state occupancy_grid::state(int col, int row) const noexcept {
     return cell_state::cell_unknown;
 }
 
+bool occupancy_grid::fixed(int col, int row) const noexcept {
+    if (col < 0 || row < 0 || col >= cols_ || row >= rows_) {
+        return true;
+    }
+    return (bits_[index(col, row)] & k_fixed) != 0u;
+}
+
 int16_t occupancy_grid::evidence(int col, int row) const noexcept {
     if (col < 0 || row < 0 || col >= cols_ || row >= rows_) {
         return 0;
@@ -155,7 +183,7 @@ int16_t occupancy_grid::evidence(int col, int row) const noexcept {
     return ev_[index(col, row)];
 }
 
-void occupancy_grid::snapshot(core::map_snapshot& out, uint64_t now_us) noexcept {
+void occupancy_grid::snapshot(core::map_snapshot& out, uint64_t now_us, bool mark_unconfirmed) noexcept {
     out.timestamp_us = now_us;
     out.seq = ++snapshot_seq_;
     out.cols = cols_;
@@ -165,7 +193,12 @@ void occupancy_grid::snapshot(core::map_snapshot& out, uint64_t now_us) noexcept
     out.origin_y_m = origin_y_m_;
     for (int r = 0; r < rows_; ++r) {
         for (int c = 0; c < cols_; ++c) {
-            out.grid[index(c, r)] = static_cast<uint8_t>(state(c, r));
+            const size_t k = index(c, r);
+            cell_state st = state(c, r);
+            if (mark_unconfirmed && st == cell_state::cell_occupied && (bits_[k] & (k_fixed | k_lidar)) == 0u) {
+                st = cell_state::cell_unconfirmed;
+            }
+            out.grid[k] = static_cast<uint8_t>(st);
         }
     }
 }

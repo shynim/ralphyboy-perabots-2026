@@ -13,7 +13,7 @@ namespace {
 
 constexpr uint64_t k_gap_min_us = config::timing::sonar_ping_gap_min_us;
 constexpr uint64_t k_decide_after_us = config::timing::sonar_decide_after_us;
-// Longest echo still inside the trusted range: 0.30 m -> ~1749 us.
+// Longest echo still inside the listening range: 0.60 m -> ~3498 us.
 constexpr uint32_t k_max_echo_us =
     static_cast<uint32_t>(config::tuning::sonar_max_range_m / core::k_sonar_us_to_m);
 

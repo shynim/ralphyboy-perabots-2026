@@ -11,6 +11,7 @@ idf_component_register(
     control
     estimation
     perception
+    planning
     esp_timer
     esp_driver_gpio
     esp_driver_gptimer

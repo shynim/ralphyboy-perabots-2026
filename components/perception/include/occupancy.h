@@ -12,7 +12,10 @@ namespace perabot::perception {
 enum class cell_state : uint8_t {
     cell_unknown = 0,
     cell_free = 1,
-    cell_occupied = 2
+    cell_occupied = 2,
+    // Only in snapshots taken with mark_unconfirmed (7b+): occupied, but not by the LiDAR (ultrasonic hits only).
+    // Cube completion does not grow these; the planner turns them into cell_occupied before inflating.
+    cell_unconfirmed = 3
 };
 
 /**

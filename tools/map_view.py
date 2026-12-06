@@ -1,10 +1,11 @@
 """Show the robot's occupancy map from a run (step 6): map rows (type 13), LiDAR points (type 14) and the pose.
 
-It draws the newest complete map (grey unknown, white free, black occupied), the last LiDAR points, the robot's track,
+It draws the newest complete map (grey unknown, white free, black occupied, magenta sonar-only), the last LiDAR points, the robot's track,
 and, with --cubes, your taped cube positions as 10 cm squares. With --cubes it also scores the map the same way as
 host_test/test_map_builder: occupied cells further than 1.5 cells from any taped cube are "false" (cells next to the
 map border are skipped: walls there are not taped), a cube is "seen" with >= 3 occupied cells on it, and the mean
 distance of occupied cells from the cube surfaces says how sharp the cubes are.
+Planned paths (step 7b: type 14 with tag 255) are drawn too: the last one solid orange, earlier ones dashed.
 
 Usage:
     log the bench with the dashboard (Bench tab) or tools/telem_rx.py --no-plot; the newest log of either is used
@@ -76,11 +77,29 @@ def load_points(folder, last_n):
     pts = []
     for r in read_csv(os.path.join(folder, "points.csv")):
         if int(float(r.get("tag", r.get("reserved", 0)) or 0)) != 0:
-            continue  # lidar_calib bench: raw LiDAR frame, not the map frame
+            continue  # lidar_calib bench (raw LiDAR frame) or a 7b plan (load_plans)
         n = int(float(r["count"]))
         for i in range(n):
             pts.append((float(r[f"x{i}"]) / 1000, float(r[f"y{i}"]) / 1000))
     return pts[-last_n:] if last_n else pts
+
+
+def load_plans(folder):
+    """Step 7b plans: type 14 records with tag 255, sector_seq = plan number (low byte), t_us = first point index."""
+    plans, order = {}, []
+    for r in read_csv(os.path.join(folder, "points.csv")):
+        if int(float(r.get("tag", 0) or 0)) != 255:
+            continue
+        seq, first = int(float(r["sector_seq"])), int(float(r.get("sector_t_us", 0) or 0))
+        if first == 0 and seq in plans:  # the plan number wrapped (or a new run): a new plan
+            order.remove(seq)
+            del plans[seq]
+        if seq not in plans:
+            plans[seq] = {}
+            order.append(seq)
+        for i in range(int(float(r["count"]))):
+            plans[seq][first + i] = (float(r[f"x{i}"]) / 1000, float(r[f"y{i}"]) / 1000)
+    return [[p[k] for k in sorted(p)] for p in (plans[s] for s in order)]
 
 
 def load_track(folder):
@@ -153,14 +172,21 @@ def main():
     from matplotlib.patches import Rectangle
     fig, ax = plt.subplots(figsize=(7, 10))
     ext = [meta["ox"], meta["ox"] + meta["cols"] * meta["cell"], meta["oy"], meta["oy"] + meta["rows"] * meta["cell"]]
-    ax.imshow(grid, origin="lower", extent=ext, cmap=ListedColormap(["#bbbbbb", "#ffffff", "#000000"]), vmin=0,
-              vmax=2, interpolation="nearest")
+    # 3 = occupied but seen only by the ultrasonics (step 8a): magenta
+    ax.imshow(grid, origin="lower", extent=ext, cmap=ListedColormap(["#bbbbbb", "#ffffff", "#000000", "#d81b60"]),
+              vmin=0, vmax=3, interpolation="nearest")
     pts = load_points(folder, args.points)
     if pts:
         ax.plot([p[0] for p in pts], [p[1] for p in pts], ".", ms=2, color="tab:red", label="LiDAR points (last)")
     track = load_track(folder)
     if track:
         ax.plot([p[0] for p in track], [p[1] for p in track], "-", lw=1, color="tab:blue", label="robot track")
+    plans = load_plans(folder)
+    for k, pl in enumerate(plans):
+        last = k == len(plans) - 1
+        ax.plot([p[0] for p in pl], [p[1] for p in pl], "-" if last else "--", lw=1.6 if last else 0.9,
+                color="tab:orange", alpha=1.0 if last else 0.5,
+                label=f"plan ({len(plans)} in the log, last solid)" if last else None)
     for x, y in cubes:
         ax.add_patch(Rectangle((x - 0.05, y - 0.05), 0.10, 0.10, fill=False, ec="tab:green", lw=1.5))
     ax.set_title(f"map #{meta['seq']}" + (" (green: taped cubes)" if cubes else ""))
