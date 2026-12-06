@@ -85,10 +85,12 @@ inline constexpr float lidar_scan_plane_height_m = 0.078f;
 inline constexpr size_t sonar_count = 5;
 // Order: 0=front, 1=front-left 45 deg, 2=front-right 45 deg, 3=left, 4=right. From the CAD (5 Dec, +-3 mm; were
 // guesses 0.070 / 0.055,0.045 / 0.000,0.060): side sonars sit 56 mm AHEAD of the axle, not on it.
+// Yaw from calibration B (6 Dec, tools/sonar_trust.py, 3 corner spins): FR points ~9 deg toward the front
+// (+11.8 / +8.2 / +8.5), so -36 deg, not the CAD's -45. F and L ~0; FL and R within +-5 deg (noise): kept.
 inline constexpr sensor_pose_2d sonar_poses[sonar_count] = {
     {0.095f, 0.000f, 0.0f},
     {0.085f, 0.040f, 0.78539816f},
-    {0.085f, -0.040f, -0.78539816f},
+    {0.085f, -0.040f, -0.62831853f},
     {0.056f, 0.050f, 1.57079633f},
     {0.056f, -0.050f, -1.57079633f},
 };
