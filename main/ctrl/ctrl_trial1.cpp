@@ -90,6 +90,7 @@ void ctrl_loop::halt(uint64_t now_us, const char* why) noexcept {
     s_collect.store(false);
     s_calib_tag.store(0u);
     calib_until_us_ = 0ull;
+    spin_step_ = 0u;
     s_motors.safe();
     motors_on(false);
     (void)s_ch_ctrl.push_text(now_us, why);
@@ -225,7 +226,8 @@ void ctrl_loop::task_select(bool tapped, bool held, bool spinning_up) noexcept {
     const uint64_t now_us = t_.now_us;
     if (!spinning_up && tapped) {
         task_sel_ = static_cast<uint8_t>(task_sel_ % k_task_count + 1u);
-        post_led_event((task_sel_ == 4u) ? led_event::task4 : static_cast<led_event>(task_sel_));
+        post_led_event((task_sel_ == 5u) ? led_event::task5
+                       : (task_sel_ == 4u) ? led_event::task4 : static_cast<led_event>(task_sel_));
         if (ph_ != bench_phase::waiting) enter(bench_phase::waiting, now_us);  // the old result's LED goes off
         char line[48];
         std::snprintf(line, sizeof(line), "task %u selected: hold button 2 to confirm", task_sel_);
@@ -237,9 +239,9 @@ void ctrl_loop::task_select(bool tapped, bool held, bool spinning_up) noexcept {
         } else if (s_ota.busy()) {
             post_led_event(led_event::refused);
             (void)s_ch_ctrl.push_text(now_us, "OTA upload running: no start");
-        } else if (task_sel_ == 4u) {
+        } else if (task_sel_ == 4u || task_sel_ == 5u) {
             post_led_event(led_event::confirm);
-            calib_start();
+            calib_start(task_sel_);
         } else if (task_sel_ != 1u) {
             post_led_event(led_event::confirm);
             char line[48];

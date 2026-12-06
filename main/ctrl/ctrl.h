@@ -61,9 +61,11 @@ private:
     void take_plans() noexcept;
     void next_step() noexcept;
 
-    // ---- task 4: sensor-trust calibration (ctrl_calib.cpp)
-    void calib_start() noexcept;
+    // ---- tasks 4 / 5: sensor-trust calibration (ctrl_calib.cpp)
+    void calib_start(uint8_t mode) noexcept;
     void calib_step(bool tapped, bool held) noexcept;
+    void calib_drive() noexcept;  // calib B spin: wheel targets (called from step_primitive)
+    void calib_stop(uint64_t now_us) noexcept;
 
     // ---- actions (ctrl_trial1.cpp)
     void enter(bench_phase next, uint64_t now_us) noexcept;
@@ -101,7 +103,12 @@ private:
 
     // Calibration (task 4).
     uint8_t calib_n_ = 0u;             // recordings made since power-on (the tag of the newest)
-    uint64_t calib_until_us_ = 0ull;   // recording until then (0 = not recording)
+    uint64_t calib_until_us_ = 0ull;   // calib A: recording until then (0 = not recording)
+    uint8_t calib_mode_ = 4u;          // 4 = A (still), 5 = B (spin)
+    uint8_t spin_step_ = 0u;           // calib B: 0 idle, 1 still before, 2 spinning, 3 still after
+    uint64_t spin_step_us_ = 0ull;
+    float spin_from_rad_ = 0.0f;       // turned_rad_ when the spin started
+    float spin_w_ = 0.0f;              // current spin rate (ramped)
 
     // The run.
     bench_phase ph_ = bench_phase::waiting;

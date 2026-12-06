@@ -13,7 +13,7 @@ All code is in `namespace perabot::app`. Each file includes only `common/app.h`.
 | `common/board.cpp` | HAL and driver objects, `init_hardware`. |
 | `ctrl/ctrl.h` | `ctrl_loop` class: CTRL state (members) and the order of the loop stages. |
 | `ctrl/ctrl_task.cpp` | The 5 ms loop: sense, abort, sequence, plans, primitive, sonar watch, wheels and motors, next step, telemetry. Also gains and primitive config. |
-| `ctrl/ctrl_calib.cpp` | **Task 4, sensor-trust calibration**: robot still, LiDAR + sonars on; a button 2 tap = a 5 s recording (raw LiDAR points, record 15, tagged with the recording number), a hold = end. LED index 0: magenta = ready, white = recording. |
+| `ctrl/ctrl_calib.cpp` | **Tasks 4 / 5, sensor-trust calibration**: LiDAR + sonars on; a button 2 tap = one recording (raw LiDAR points, record 15, tagged with the recording number), a hold = end. Task 4 (A, `tools/lidar_trust.py`): robot still, 5 s. Task 5 (B, `tools/sonar_trust.py`): 3 s still, 2 slow turns in place (0.3 rad/s), 2 s still. LED index 0: magenta (A) / cyan (B) = ready, white = recording. |
 | `ctrl/ctrl_trial1.cpp` | **Trial 1 logic**: task select (button 2), start of a run, phases, taking plans, recovery, the next move when one finishes, the robot's track. |
 | `io/sensor_io_task.cpp` | I2C owner: direction handshake, STBY, sonars → filter → PERCEPT / CTRL / START fix, buttons. |
 | `io/imu_task.cpp`, `io/lidar_task.cpp` | Sensor tasks. The LiDAR motor runs only while `s_lidar_on` is set. |

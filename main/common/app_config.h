@@ -52,8 +52,15 @@ inline constexpr uint64_t k_btn2_tap_max_us = 600000ull;     // released sooner 
 inline constexpr uint64_t k_btn2_hold_us = 1000000ull;       // held this long = confirm
 inline constexpr uint64_t k_spinup_min_us = 1500000ull;      // LiDAR motor on -> at least this before the run starts
 inline constexpr uint64_t k_spinup_timeout_us = 10000000ull; // rpm still out of band: give up, back to idle
-inline constexpr uint8_t k_task_count = 4u;                  // button 2 taps cycle 1..4 (4 = calibration)
-inline constexpr uint64_t k_calib_record_us = 5000000ull;    // one calibration recording (~20 LiDAR turns)
+inline constexpr uint8_t k_task_count = 5u;                  // button 2 taps cycle 1..5 (4 = calib A, 5 = calib B)
+inline constexpr uint64_t k_calib_record_us = 5000000ull;    // calib A: one still recording (~20 LiDAR turns)
+// Calib B (sonars in a room corner): still (LiDAR finds the walls), slow spin in place, still.
+inline constexpr uint64_t k_calib_still_us = 3000000ull;
+inline constexpr uint64_t k_calib_after_us = 2000000ull;
+inline constexpr float k_calib_spin_radps = 0.30f;           // slow: a ping every ~6 deg per side sonar per turn
+inline constexpr float k_calib_spin_turns = 2.0f;            // two turns: the pings of the second fall between the first's
+inline constexpr float k_calib_spin_accel_radps2 = 1.0f;
+inline constexpr uint64_t k_calib_spin_timeout_us = 60000000ull;  // ~42 s expected: stuck wheels -> stop
 inline constexpr uint64_t k_localise_us = 3000000ull;    // standing scan + sonar pings for the START fix
 inline constexpr uint64_t k_locate_wait_us = 5000000ull; // PLAN's answer (fits take < 1 s)
 inline constexpr uint64_t k_map_still_us = 1000000ull;   // mapping still before the first move

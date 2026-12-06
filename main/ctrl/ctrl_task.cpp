@@ -136,6 +136,7 @@ void ctrl_loop::step_primitive() noexcept {
         }
     }
     t_.running = t_.moving_phase && t_.po.status == perabot::control::primitive_status::running;
+    if (ph == bench_phase::calib) calib_drive();
 }
 
 // Ultrasonics while moving: slow down near echoes (drive), stop -> recover on a confirmed one right ahead; guards on

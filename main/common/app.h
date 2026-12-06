@@ -61,11 +61,11 @@ namespace planning = perabot::planning;
 enum class bench_phase : uint8_t {
     waiting = 0, rest = 1, localise = 2, locating = 3, map = 4, exit = 5, look = 6, spin = 7, plan = 8, drive = 9,
     door = 10, settle = 11, done = 12, halted = 13, recover = 14, aim = 15, scan = 16,
-    calib = 17  // task 4: sensor-trust calibration (robot still; button 2 tap = one recording)
+    calib = 17  // tasks 4 / 5: sensor-trust calibration (button 2 tap = one recording)
 };
 
 // One-shot LED animations on index 0 (setup feedback).
-enum class led_event : uint8_t { none = 0, task1 = 1, task2 = 2, task3 = 3, confirm = 4, refused = 5, task4 = 6 };
+enum class led_event : uint8_t { none = 0, task1 = 1, task2 = 2, task3 = 3, confirm = 4, refused = 5, task4 = 6, task5 = 7 };
 
 // ---------------------------------------------------------------- messages between tasks
 // A path from PLAN to CTRL (triple buffer: PLAN writes, CTRL reads; seq 0 = nothing yet).
@@ -158,6 +158,7 @@ extern std::atomic<uint32_t> s_btn2_holds;       // SENSOR_IO -> CTRL: button 2 
 extern std::atomic<bool> s_lidar_on;             // CTRL -> LIDAR: motor on (off at power-on and when idle)
 extern std::atomic<bool> s_sonar_on;             // CTRL -> SENSOR_IO: ping the sonars (off at power-on and when idle)
 extern std::atomic<uint8_t> s_calib_tag;         // CTRL -> PERCEPT, TELEM: calibration recording number (0 = none)
+extern std::atomic<bool> s_calib_b;              // CTRL -> TELEM: calibration B (spin) mode, for the LED colour
 extern std::atomic<uint32_t> s_led_event;        // CTRL -> TELEM: (count << 4) | led_event kind
 extern std::atomic<bool> s_tasks_ok;             // app_main -> TELEM: false = a task could not be created
 extern std::atomic<bool> s_collect;              // CTRL -> PERCEPT, SENSOR_IO: gather the START fix data

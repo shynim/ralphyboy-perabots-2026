@@ -46,6 +46,7 @@ std::atomic<uint32_t> s_btn2_holds{0u};
 std::atomic<bool> s_lidar_on{false};
 std::atomic<bool> s_sonar_on{false};
 std::atomic<uint8_t> s_calib_tag{0u};
+std::atomic<bool> s_calib_b{false};
 std::atomic<uint32_t> s_led_event{0u};
 std::atomic<bool> s_tasks_ok{true};
 std::atomic<bool> s_collect{false};
