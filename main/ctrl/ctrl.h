@@ -61,6 +61,10 @@ private:
     void take_plans() noexcept;
     void next_step() noexcept;
 
+    // ---- task 4: sensor-trust calibration (ctrl_calib.cpp)
+    void calib_start() noexcept;
+    void calib_step(bool tapped, bool held) noexcept;
+
     // ---- actions (ctrl_trial1.cpp)
     void enter(bench_phase next, uint64_t now_us) noexcept;
     void motors_on(bool on) noexcept;
@@ -94,6 +98,10 @@ private:
     uint32_t taps_seen_ = 0u;
     uint32_t holds_seen_ = 0u;
     uint64_t spinup_since_us_ = 0ull;  // task 1 confirmed, waiting for the LiDAR rpm
+
+    // Calibration (task 4).
+    uint8_t calib_n_ = 0u;             // recordings made since power-on (the tag of the newest)
+    uint64_t calib_until_us_ = 0ull;   // recording until then (0 = not recording)
 
     // The run.
     bench_phase ph_ = bench_phase::waiting;

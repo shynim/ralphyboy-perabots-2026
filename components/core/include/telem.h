@@ -32,6 +32,7 @@ enum class telem_record_type : uint8_t {
     path_sample = 12,
     map_row = 13,
     lidar_points = 14,
+    lidar_raw = 15,   // sensor-trust calibration: every LiDAR point as the sensor gave it
     pose = 37,        // Robot-Dashboard PROTOCOL.md numbers (its Map tab draws these)
     map_grid = 47,
 };
@@ -278,6 +279,19 @@ struct telem_lidar_points {
     int16_t xy_mm[20];        // x0, y0, x1, y1, ...
 };
 static_assert(sizeof(telem_lidar_points) == config::tuning::log_payload_bytes, "lidar points must fill the payload");
+
+// record_type 15: raw LiDAR points of one sector, nothing filtered (invalid and weak points too), for the sensor-trust
+// calibration (tools/lidar_trust.py). tag = recording number (1..255). Per point: angle in the LiDAR frame after the
+// yaw calibration, in 0.01 deg [0, 36000); range field: bits 0..13 = range mm, bit 14 = weak, bit 15 = valid
+// (lidar_sector flags 0x02 / 0x01).
+struct telem_lidar_raw {
+    uint16_t count;
+    uint8_t sector_seq;
+    uint8_t tag;
+    uint32_t t_us;            // low 32 bits of the sector's end time
+    uint16_t pt[20];          // angle0, range0, angle1, range1, ...
+};
+static_assert(sizeof(telem_lidar_raw) == config::tuning::log_payload_bytes, "lidar raw must fill the payload");
 
 // record_type 3: short event text, NUL-terminated within the payload.
 inline constexpr size_t k_telem_text_max = config::tuning::log_payload_bytes;

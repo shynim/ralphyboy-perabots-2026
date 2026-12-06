@@ -88,6 +88,8 @@ void ctrl_loop::halt(uint64_t now_us, const char* why) noexcept {
     s_driving.store(false);
     s_mapping.store(false);
     s_collect.store(false);
+    s_calib_tag.store(0u);
+    calib_until_us_ = 0ull;
     s_motors.safe();
     motors_on(false);
     (void)s_ch_ctrl.push_text(now_us, why);
@@ -210,7 +212,9 @@ void ctrl_loop::sequence() noexcept {
         s_lidar_on.store(false);
         s_sonar_on.store(false);
     }
-    if (idle) {
+    if (ph_ == bench_phase::calib) {
+        calib_step(tapped, held);
+    } else if (idle) {
         task_select(tapped, held, spinning_up);
     } else {
         run_phases();
@@ -220,8 +224,8 @@ void ctrl_loop::sequence() noexcept {
 void ctrl_loop::task_select(bool tapped, bool held, bool spinning_up) noexcept {
     const uint64_t now_us = t_.now_us;
     if (!spinning_up && tapped) {
-        task_sel_ = static_cast<uint8_t>(task_sel_ % 3u + 1u);
-        post_led_event(static_cast<led_event>(task_sel_));
+        task_sel_ = static_cast<uint8_t>(task_sel_ % k_task_count + 1u);
+        post_led_event((task_sel_ == 4u) ? led_event::task4 : static_cast<led_event>(task_sel_));
         if (ph_ != bench_phase::waiting) enter(bench_phase::waiting, now_us);  // the old result's LED goes off
         char line[48];
         std::snprintf(line, sizeof(line), "task %u selected: hold button 2 to confirm", task_sel_);
@@ -233,6 +237,9 @@ void ctrl_loop::task_select(bool tapped, bool held, bool spinning_up) noexcept {
         } else if (s_ota.busy()) {
             post_led_event(led_event::refused);
             (void)s_ch_ctrl.push_text(now_us, "OTA upload running: no start");
+        } else if (task_sel_ == 4u) {
+            post_led_event(led_event::confirm);
+            calib_start();
         } else if (task_sel_ != 1u) {
             post_led_event(led_event::confirm);
             char line[48];

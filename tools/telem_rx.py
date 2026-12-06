@@ -71,6 +71,9 @@ TYPES[13] = ("map", struct.Struct("<H2BIhhBB17H"),
              + [f"w{i}" for i in range(17)])
 TYPES[14] = ("points", struct.Struct("<H2BI20h"),
              ["count", "sector_seq", "tag", "t_us"] + [f"{a}{i}" for i in range(10) for a in ("x", "y")])
+# Calibration raw LiDAR points: a = angle 0.01 deg, r = bits 0..13 range mm, bit 14 weak, bit 15 valid.
+TYPES[15] = ("lidar_raw", struct.Struct("<H2BI20H"),
+             ["count", "sector_seq", "tag", "t_us"] + [f"{a}{i}" for i in range(10) for a in ("a", "r")])
 # loop_stats items / max_age_us / extra meaning per task (see main.cpp fields_for)
 STAT_FIELDS = {"CTRL": ("cycles", "imu age", "obstacle age"), "IO": ("sonars", "sonar age", "sonar step"),
                "IMU": ("samples", "sample age", "max gap"), "LIDAR": ("sectors", None, "rpm x10"),

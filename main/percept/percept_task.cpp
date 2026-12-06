@@ -34,6 +34,30 @@ void send_points(uint64_t now_us, uint8_t sector_seq, uint64_t sector_end_us) {
     if (rec.count > 0u) (void)s_ch_percept.push(now_us, core::telem_record_type::lidar_points, &rec, sizeof(rec));
 }
 
+// Calibration (task 4): every point of a sector as the LiDAR gave it, record 15 tagged with the recording number.
+void send_raw(uint64_t now_us, const core::lidar_sector& sec, uint8_t sector_seq, uint8_t tag) {
+    core::telem_lidar_raw rec{};
+    rec.sector_seq = sector_seq;
+    rec.tag = tag;
+    rec.t_us = static_cast<uint32_t>(sec.end_time_us);
+    for (uint16_t i = 0u; i < sec.point_count; ++i) {
+        float deg = sec.angle_rad[i] * core::k_rad_to_deg;
+        if (deg < 0.0f) deg += 360.0f;
+        const long cdeg = std::lround(deg * 100.0f) % 36000L;
+        const long mm = std::lround(sec.range_m[i] * 1000.0f);
+        uint16_t r = static_cast<uint16_t>((mm < 0L) ? 0L : ((mm > 0x3FFFL) ? 0x3FFFL : mm));
+        if ((sec.flags[i] & 0x02u) != 0u) r = static_cast<uint16_t>(r | 0x4000u);
+        if ((sec.flags[i] & 0x01u) != 0u) r = static_cast<uint16_t>(r | 0x8000u);
+        rec.pt[2u * rec.count] = static_cast<uint16_t>(cdeg);
+        rec.pt[2u * rec.count + 1u] = r;
+        if (++rec.count == 10u) {
+            (void)s_ch_percept.push(now_us, core::telem_record_type::lidar_raw, &rec, sizeof(rec));
+            rec.count = 0u;
+        }
+    }
+    if (rec.count > 0u) (void)s_ch_percept.push(now_us, core::telem_record_type::lidar_raw, &rec, sizeof(rec));
+}
+
 // A confirmed sonar echo -> fused into the map (sonar_fusion: beam arc vs the LiDAR's cells). Counts per result.
 uint32_t s_fuse_count[6];  // PERCEPT only, per perception::sonar_fuse_result
 void map_sonar_echo(const sonar_ping& ping) {
@@ -148,6 +172,8 @@ void percept_task(void*) {
         (void)s_sectors.acquire_read(sec);
         if (sec != nullptr && sec->point_count > 0u && sec->end_time_us != last_end_us) {
             last_end_us = sec->end_time_us;
+            const uint8_t tag = s_calib_tag.load();
+            if (tag != 0u) send_raw(now_us, *sec, ++sector_seq, tag);
             if (collecting && s_loc_x != nullptr) {
                 // Standing still: the robot frame needs no pose. The driver already applied the yaw calibration.
                 uint32_t n = s_loc_n.load();
