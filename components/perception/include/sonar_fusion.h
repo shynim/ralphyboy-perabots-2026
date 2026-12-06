@@ -62,10 +62,11 @@ enum class sonar_fuse_result : uint8_t {
  * objects already are. So: a wall on the arc explains the echo (no evidence: walls are fixed cells already, and a
  * point just in front of a wall would narrow the field); else an occupied arc cell gets the weight (the same
  * object); else a cell beside an occupied one; else the arc cell nearest the axis that is not LiDAR-free. If the
- * whole arc is LiDAR-free the echo is dropped.
+ * whole arc is LiDAR-free the echo is dropped. `near`: a close confirmed echo, marked so it counts like the LiDAR
+ * for cube completion (occupancy_grid::add_point_hit).
  */
 sonar_fuse_result fuse_sonar_echo(occupancy_grid& grid, float sx_m, float sy_m, float axis_rad, float range_m,
-                                  float half_beam_rad, int16_t weight,
+                                  float half_beam_rad, int16_t weight, bool near = false,
                                   int16_t lidar_free_evidence = config::tuning::sonar_lidar_free_evidence) noexcept;
 
 }  // namespace perabot::perception

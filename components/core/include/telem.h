@@ -268,6 +268,8 @@ inline void telem_fill_map_row(const map_snapshot& m, uint16_t row, telem_map_ro
 // the record's first point (tools/map_view.py, the dashboard's Bench view).
 // tag = 254: Trial 1 marks (map frame = trial frame): point 0 = the start pose found by the corner fit, point 1 =
 // a point 5 cm ahead of it (its heading), point 2 = the approach point, point 3 = the goal (maze entry).
+// tag = 252 / 253: ultrasonic echoes (8a+), map frame: where each echo's beam axis lands at its range. 252 = confirmed
+// by the spike filter (used for the map), 253 = not (yet) confirmed. t_us = time of the record's first echo.
 struct telem_lidar_points {
     uint16_t count;
     uint8_t sector_seq;       // low byte of map_builder's sector count
@@ -414,7 +416,7 @@ struct telem_map_grid {
     uint8_t trial;
     uint8_t cols;
     uint8_t rows;
-    uint8_t reserved0;
+    uint8_t layer;           // 0 = the planner's map (codes 0-3); 1 = sensor sources (1 LiDAR, 2 sonar, 3 both)
     uint16_t cell_mm;
     int16_t origin_x_mm;
     int16_t origin_y_mm;
@@ -426,7 +428,7 @@ inline constexpr size_t k_telem_map_grid_cells = 128u;
 // Chunk `chunk` (128 cells) of a grid of cell codes 0..3 (`cells` = cols x rows, row-major). False past the end.
 inline bool telem_fill_map_grid(const uint8_t* cells, uint8_t cols, uint8_t rows, float cell_m, float origin_x_m,
                                 float origin_y_m, uint8_t trial, uint16_t map_seq, uint16_t chunk,
-                                telem_map_grid& out) noexcept {
+                                telem_map_grid& out, uint8_t layer = 0u) noexcept {
     const size_t total = static_cast<size_t>(cols) * rows;
     const size_t first = static_cast<size_t>(chunk) * k_telem_map_grid_cells;
     if (first >= total) return false;
@@ -437,6 +439,7 @@ inline bool telem_fill_map_grid(const uint8_t* cells, uint8_t cols, uint8_t rows
     out.count = static_cast<uint8_t>(n);
     out.flags = (first + n >= total) ? 1u : 0u;
     out.trial = trial;
+    out.layer = layer;
     out.cols = cols;
     out.rows = rows;
     out.cell_mm = static_cast<uint16_t>(cell_m * 1000.0f + 0.5f);

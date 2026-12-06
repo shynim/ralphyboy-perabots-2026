@@ -224,6 +224,15 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
   relax inflation 9 -> 8 -> 7.5 cm and the turn need 10.5 -> 9.5 -> 9 cm. Debug build DIRAM 20 KB left.
   OPEN: the sonar arc model / weights, whether far (> 0.35 m) echoes add phantom cells, endless recover loops if the
   goal is truly unreachable (by design), spin has no sonar guard.
+- 8a++ (6 Dec, after commit fcac8c3, built + host-tested, NOT on the floor): confirmed sonar echoes <= 0.25 m
+  (`sonar_box_max_m`, weight 5) set `k_sonar_near`: such cells snapshot as cell_occupied, so cube completion grows
+  them (sonars find cubes); farther sonar cells stay 3. `occupancy_grid::source_cells` -> record 47 **layer 1**
+  (byte 9, was reserved0: 1 LiDAR, 2 sonar, 3 both) from PERCEPT 1 Hz; sonar echoes as record 14 tag 252 (confirmed)
+  / 253 (raw), beam axis at range. Rerouting no longer spins 360: after an escape -> replan at once; a path leaving
+  > 45 deg off the nose is faced first (phase `aim` 15, slow turn + 0.6 s sonar dwell, PLAN may replan meanwhile);
+  2 failed plans in a row -> phase `scan` 16 (turn to goal bearing -45, sweep +90 at 0.4 rad/s); 3+ -> full spin.
+  Sonar guard also on aim/scan turns. The start look-around (after the corner exit) is still a 360. Dashboard
+  (fw-sync, uncommitted): Map tab checkboxes LiDAR cells / sonar cells / LiDAR pts / sonar echoes; Bench "sonar".
 - Step 6b plan (agreed 5 Dec, NOT started; the user has 10 cm black cubes + a board): new bench in main/ = 5b path
   bench + LIDAR task + PERCEPT task (map_builder fed the shared pose_history written by CTRL), telem type 13 map rows
   + type 14 points (telem_rx.py already decodes them, viewer tools/map_view.py --cubes). Sub-steps, one at a time:

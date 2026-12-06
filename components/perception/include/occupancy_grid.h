@@ -39,8 +39,10 @@ public:
     // One LiDAR beam in the map frame: sensor at (sx, sy), return at (px, py).
     void add_ray(float sx_m, float sy_m, float px_m, float py_m) noexcept;
     // An ultrasonic echo at (x, y): evidence only (a cone cannot clear cells), weight instead of hit. The cell is not
-    // marked as seen by the LiDAR, so mark_unconfirmed snapshots show it as cell_unconfirmed.
-    void add_point_hit(float x_m, float y_m, int16_t weight) noexcept;
+    // marked as seen by the LiDAR; `near`: a confirmed echo at close range, accurate enough to count like a LiDAR
+    // return (mark_unconfirmed snapshots show far-only sonar cells as cell_unconfirmed, near ones as cell_occupied,
+    // so cube completion can use them).
+    void add_point_hit(float x_m, float y_m, int16_t weight, bool near = false) noexcept;
     // Make a border cell an ordinary cell again (Trial 1: the door in the right wall).
     void clear_fixed(int col, int row) noexcept;
 
@@ -51,6 +53,8 @@ public:
     bool world_to_cell(float x_m, float y_m, int& col, int& row) const noexcept;
     // seq counts snapshots. mark_unconfirmed: occupied cells the LiDAR never hit are written as cell_unconfirmed.
     void snapshot(core::map_snapshot& out, uint64_t now_us, bool mark_unconfirmed = false) noexcept;
+    // Which sensor found each occupied cell (not the fixed walls): 0 none, 1 LiDAR, 2 sonar, 3 both. cols x rows.
+    void source_cells(uint8_t* out) const noexcept;
 
     uint8_t cols() const noexcept { return cols_; }
     uint8_t rows() const noexcept { return rows_; }
@@ -63,6 +67,8 @@ private:
     static constexpr uint8_t k_seen = 0x01u;
     static constexpr uint8_t k_fixed = 0x02u;
     static constexpr uint8_t k_lidar = 0x04u;  // a LiDAR return landed here
+    static constexpr uint8_t k_sonar = 0x08u;  // an ultrasonic echo was put here
+    static constexpr uint8_t k_sonar_near = 0x10u;  // ... a close, confirmed one (counts like the LiDAR)
 
     size_t index(int col, int row) const noexcept {
         return static_cast<size_t>(row) * cols_ + static_cast<size_t>(col);

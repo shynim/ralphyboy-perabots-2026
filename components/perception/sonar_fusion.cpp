@@ -50,7 +50,8 @@ bool lidar_free(const occupancy_grid& g, int c, int r, int16_t free_ev) {
 }  // namespace
 
 sonar_fuse_result fuse_sonar_echo(occupancy_grid& grid, float sx_m, float sy_m, float axis_rad, float range_m,
-                                  float half_beam_rad, int16_t weight, int16_t lidar_free_evidence) noexcept {
+                                  float half_beam_rad, int16_t weight, bool near,
+                                  int16_t lidar_free_evidence) noexcept {
     const float cell = grid.cell_m();
     if (grid.cols() == 0u || !(range_m > 0.0f) || !(cell > 0.0f) || !(half_beam_rad >= 0.0f)) {
         return sonar_fuse_result::outside;
@@ -97,7 +98,7 @@ sonar_fuse_result fuse_sonar_echo(occupancy_grid& grid, float sx_m, float sy_m, 
     }
     if (best >= 0) {
         grid.add_point_hit(grid.origin_x_m() + (cs[best] + 0.5f) * cell, grid.origin_y_m() + (rs[best] + 0.5f) * cell,
-                           weight);
+                           weight, near);
         return sonar_fuse_result::reinforced;
     }
     // 2. an arc cell beside an occupied one, not seen free by the LiDAR
@@ -113,7 +114,7 @@ sonar_fuse_result fuse_sonar_echo(occupancy_grid& grid, float sx_m, float sy_m, 
     }
     if (best >= 0) {
         grid.add_point_hit(grid.origin_x_m() + (cs[best] + 0.5f) * cell, grid.origin_y_m() + (rs[best] + 0.5f) * cell,
-                           weight);
+                           weight, near);
         return sonar_fuse_result::beside;
     }
     // 3. the arc cell nearest the axis that the LiDAR has not seen through
@@ -122,7 +123,7 @@ sonar_fuse_result fuse_sonar_echo(occupancy_grid& grid, float sx_m, float sy_m, 
     }
     if (best < 0) return sonar_fuse_result::lidar_free;
     grid.add_point_hit(grid.origin_x_m() + (cs[best] + 0.5f) * cell, grid.origin_y_m() + (rs[best] + 0.5f) * cell,
-                       weight);
+                       weight, near);
     return sonar_fuse_result::placed;
 }
 

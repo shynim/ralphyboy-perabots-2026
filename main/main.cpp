@@ -108,7 +108,7 @@
 
 enum class bench_phase : uint8_t {
     waiting = 0, rest = 1, localise = 2, locating = 3, map = 4, exit = 5, look = 6, spin = 7, plan = 8, drive = 9,
-    door = 10, settle = 11, done = 12, halted = 13, recover = 14
+    door = 10, settle = 11, done = 12, halted = 13, recover = 14, aim = 15, scan = 16
 };
 
 namespace {
@@ -166,6 +166,11 @@ constexpr float k_wiggle_rad = 0.1745f;           // no escape found: turn 10 de
 constexpr uint64_t k_recover_still_us = 600000ull;  // stopped this long before asking (fresh sonar pings)
 constexpr uint64_t k_escape_wait_us = 2000000ull;
 constexpr uint8_t k_max_loc_tries = 3u;
+// Rerouting turns only where it needs to look (no blind 360): a new path that leaves more than this off the nose is
+// faced first with a slow turn, then the robot waits so the front sonars confirm the way before it drives.
+constexpr float k_aim_min_rad = 0.7854f;          // = the tracker's own turn-on-the-spot threshold (path_follower)
+constexpr uint64_t k_aim_dwell_us = 600000ull;    // 3 front pings / 2 side-front pings agree in this
+constexpr float k_scan_half_rad = 0.7854f;        // plans keep failing: sweep the front sonars +-45 deg toward the goal
 static_assert(k_turn_radps < tuning::map_max_turn_rate_radps, "turns would stop the mapping");
 constexpr float k_spin_rad = 2.0f * core::k_pi;
 constexpr uint64_t k_move_timeout_us = 10000000ull;
@@ -486,6 +491,8 @@ const char* phase_name(bench_phase ph) {
         case bench_phase::drive: return "path";
         case bench_phase::door: return "door";
         case bench_phase::recover: return "recover";
+        case bench_phase::aim: return "aim";
+        case bench_phase::scan: return "scan";
         default: return "move";
     }
 }
@@ -577,6 +584,10 @@ void ctrl_task(void*) {
     uint32_t rec_start_mm[k_sonars]{};  // sonar ranges when a recovery leg started (the guard trips on getting closer)
     uint32_t nogo_seq = 0u;
     float slow_f = 1.0f;          // sonar slow-down factor, rate limited
+    uint8_t plan_fails = 0u;      // plans failed in a row (no path / none in time): 2 -> scan toward the goal, 3+ -> 360
+    uint8_t aim_leg = 0u;         // aim: 0 turning to the path, 1 waiting for the sonars
+    uint8_t scan_leg = 0u;        // scan: 0 to one side of the goal bearing, 1 sweep to the other
+    size_t path_n = 0u;           // points in s_path_x/y (the path being aimed at / followed)
     float prev_yaw_rad = 0.0f;
     uint32_t pose_seq = 0u;
     core::imu_sample imu{};
@@ -637,6 +648,54 @@ void ctrl_task(void*) {
         enter(bench_phase::spin, now_us);
         (void)s_ch_ctrl.push_text(now_us, what);
     };
+    auto note_sonar_start = [&](uint64_t now_us) {  // the guards trip only on getting closer than this
+        for (uint8_t id = 0u; id < k_sonars; ++id) {
+            const float d = sonar_m(id, static_cast<uint32_t>(now_us / 1000ull), 1u);
+            rec_start_mm[id] = std::isfinite(d) ? static_cast<uint32_t>(std::lround(d * 1000.0f)) : 100000u;
+        }
+    };
+    // Drive the path in s_path_x/y; if it leaves well off the nose, face it first (aim) and let the sonars look.
+    auto go_path = [&](uint64_t now_us, const core::pose& p) {
+        size_t k = 1u;
+        while (k + 1u < path_n && std::hypot(s_path_x[k] - p.x_m, s_path_y[k] - p.y_m) < 0.05f) ++k;
+        const float h0 = std::atan2(s_path_y[k] - p.y_m, s_path_x[k] - p.x_m);
+        s_driving.store(true);
+        if (path_n >= 2u && std::fabs(core::wrap_angle_rad(h0 - p.angle_rad)) > k_aim_min_rad) {
+            s_prim.start_turn_to(p, h0, k_spin_radps, now_us, k_move_timeout_us);
+            fresh_wheels();
+            note_sonar_start(now_us);
+            aim_leg = 0u;
+            enter(bench_phase::aim, now_us);
+            char line[48];
+            std::snprintf(line, sizeof(line), "aim: turn %+d deg to the path",
+                          static_cast<int>(std::lround(core::wrap_angle_rad(h0 - p.angle_rad) * core::k_rad_to_deg)));
+            (void)s_ch_ctrl.push_text(now_us, line);
+            return;
+        }
+        s_prim.start_follow_path(s_path_x, s_path_y, path_n, k_drive_mps, now_us, k_path_timeout_us);
+        fresh_wheels();
+        max_cross_m = 0.0f;
+        enter(bench_phase::drive, now_us);
+        (void)s_ch_ctrl.push_text(now_us, "drive: to the door");
+    };
+    // At a spot where turning is clear after a recovery: replan at once (the new path is aimed at, not a blind
+    // 360). Plans that keep failing: sweep the front sonars across the goal side; after that, a full look-around.
+    auto after_escape = [&](uint64_t now_us, const core::pose& p) {
+        if (plan_fails >= 3u) {
+            look_spin(now_us, p, "recover: plans keep failing, full look-around");
+        } else if (plan_fails == 2u) {
+            const float b = std::atan2(k_goal_y_m - p.y_m, k_approach_x_m - p.x_m);
+            s_prim.start_turn_to(p, b - k_scan_half_rad, k_recover_turn_radps, now_us, k_move_timeout_us);
+            fresh_wheels();
+            note_sonar_start(now_us);
+            scan_leg = 0u;
+            enter(bench_phase::scan, now_us);
+            (void)s_ch_ctrl.push_text(now_us, "scan: front sonars across the goal side, +-45 deg");
+        } else {
+            (void)s_ch_ctrl.push_text(now_us, "recover: clear, replanning");
+            ask_plan(now_us, 0ull);
+        }
+    };
     auto start_localise = [&](uint64_t now_us) {
         s_loc_last_try.store(loc_tries + 1u >= k_max_loc_tries);
         s_collect.store(true);
@@ -691,6 +750,7 @@ void ctrl_task(void*) {
                 recoveries = 0u;
                 replans = 0u;
                 loc_tries = 0u;
+                plan_fails = 0u;
                 trail_clear();
                 ++run;
                 run_start_us = now_us;
@@ -757,7 +817,7 @@ void ctrl_task(void*) {
             if (s_escape_mbox.read(em) && em.seq == rec_req) {
                 const uint32_t now_ms = static_cast<uint32_t>(now_us / 1000ull);
                 if (em.way.spin_here) {
-                    look_spin(now_us, pose, "recover: look-around spin");
+                    after_escape(now_us, pose);
                 } else if (em.way.ok) {
                     rec_way = em.way;
                     rec_spin_after = true;
@@ -828,31 +888,45 @@ void ctrl_task(void*) {
         };
         if (ph == bench_phase::plan && plan_asked) {
             if (new_plan && pm->ok) {
-                const size_t n = take_path();
-                s_prim.start_follow_path(s_path_x, s_path_y, n, k_drive_mps, now_us, k_path_timeout_us);
-                fresh_wheels();
-                max_cross_m = 0.0f;
-                s_driving.store(true);
-                enter(bench_phase::drive, now_us);
-                (void)s_ch_ctrl.push_text(now_us, "drive: to the door");
+                path_n = take_path();
+                plan_fails = 0u;
+                go_path(now_us, pose);
             } else if (new_plan) {
+                ++plan_fails;
                 recover(now_us, pose, "no path (PLAN says why)", false);
             } else if (now_us - plan_ask_after_us >= k_plan_wait_us) {
+                ++plan_fails;
                 recover(now_us, pose, "no plan within 3 s", false);
             }
+        } else if (ph == bench_phase::aim && new_plan) {  // PLAN replanned while aiming: face the new path
+            if (pm->ok) {
+                path_n = take_path();
+                go_path(now_us, pose);
+            } else {
+                ++plan_fails;
+                recover(now_us, pose, "replan failed (PLAN says why)", false);
+            }
+        } else if (ph == bench_phase::aim && aim_leg == 1u && in_phase_us >= k_aim_dwell_us) {
+            s_prim.start_follow_path(s_path_x, s_path_y, path_n, k_drive_mps, now_us, k_path_timeout_us);
+            fresh_wheels();
+            max_cross_m = 0.0f;
+            enter(bench_phase::drive, now_us);
+            (void)s_ch_ctrl.push_text(now_us, "drive: to the door");
         } else if (ph == bench_phase::drive && new_plan) {
             if (pm->ok) {
-                const size_t n = take_path();
-                s_prim.update_path(s_path_x, s_path_y, n);
+                path_n = take_path();
+                s_prim.update_path(s_path_x, s_path_y, path_n);
                 ++replans;
             } else {
+                ++plan_fails;
                 recover(now_us, pose, "replan failed (PLAN says why)", false);
             }
         }
 
         // ---- primitive -> wheel targets -> wheel loops
         const bool moving_phase = (ph == bench_phase::exit || ph == bench_phase::spin || ph == bench_phase::drive ||
-                                   ph == bench_phase::door || (ph == bench_phase::recover && rec_step == 2u)) &&
+                                   ph == bench_phase::door || (ph == bench_phase::recover && rec_step == 2u) ||
+                                   (ph == bench_phase::aim && aim_leg == 0u) || ph == bench_phase::scan) &&
                                   !step_done;
         if (moving_phase) {
             po = s_prim.step(pose, dt_s, now_us);
@@ -892,7 +966,8 @@ void ctrl_task(void*) {
         }
         // Recovery legs: stop if a sonar on the moving side gets closer than the guard (the rear has none: backing
         // up follows the track). A turn swings the front, so all five count; driving forward, the front three.
-        if (ph == bench_phase::recover && rec_step == 2u && running) {
+        if (((ph == bench_phase::recover && rec_step == 2u) || ph == bench_phase::aim || ph == bench_phase::scan) &&
+            running) {
             const bool turning = s_prim.active_kind() == perabot::control::primitive_kind::turn_to;
             const bool forward = !turning && s_prim.twist_vx_mps() > 0.005f;
             const uint8_t ids = turning ? k_sonars : (forward ? 3u : 0u);
@@ -945,7 +1020,8 @@ void ctrl_task(void*) {
 
         // ---- a step finished: the next one
         const bool finished = (moving_phase && !running && ph != bench_phase::halted && ph != bench_phase::plan &&
-                               !(ph == bench_phase::recover && rec_step != 2u)) ||
+                               !(ph == bench_phase::recover && rec_step != 2u) &&
+                               !(ph == bench_phase::aim && aim_leg != 0u)) ||
                               step_done;
         if (finished) {
             const bool ok = step_done || po.status == perabot::control::primitive_status::completed;
@@ -973,12 +1049,9 @@ void ctrl_task(void*) {
                 }
                 if (started) {
                     fresh_wheels();
-                    for (uint8_t id = 0u; id < k_sonars; ++id) {
-                        const float d = sonar_m(id, static_cast<uint32_t>(now_us / 1000ull), 1u);
-                        rec_start_mm[id] = std::isfinite(d) ? static_cast<uint32_t>(std::lround(d * 1000.0f)) : 100000u;
-                    }
+                    note_sonar_start(now_us);
                 } else if (rec_spin_after) {
-                    look_spin(now_us, pose, "recover: clear, look-around spin");
+                    after_escape(now_us, pose);
                 } else {
                     recover(now_us, pose, "asking again", false);
                 }
@@ -1004,6 +1077,18 @@ void ctrl_task(void*) {
                     look_req = s_look_request.fetch_add(1u) + 1u;
                     enter(bench_phase::look, now_us);
                 }
+            } else if (ph == bench_phase::aim) {  // facing the path: let the sonars look before driving
+                aim_leg = 1u;
+                enter(bench_phase::aim, now_us);
+            } else if (ph == bench_phase::scan && scan_leg == 0u) {
+                scan_leg = 1u;
+                s_prim.start_turn_by(pose, 2.0f * k_scan_half_rad, k_recover_turn_radps, now_us, k_move_timeout_us);
+                fresh_wheels();
+                note_sonar_start(now_us);
+                enter(bench_phase::scan, now_us);
+            } else if (ph == bench_phase::scan) {
+                (void)s_ch_ctrl.push_text(now_us, "scan done, planning");
+                ask_plan(now_us, 0ull);
             } else if (ph == bench_phase::spin) {
                 fmt_tenths(a, sizeof(a), static_cast<int32_t>(std::lround(turned_rad * core::k_rad_to_deg * 10.0f)));
                 std::snprintf(line, sizeof(line), "spin %s deg, planning", a);
@@ -1175,11 +1260,44 @@ void map_sonar_echo(const sonar_ping& ping) {
     if (!ping.confirmed || smp.status != core::sample_status::ok || smp.no_echo || smp.sensor_id >= k_sonars) return;
     if (!(smp.range_m >= tuning::sonar_min_range_m) || smp.range_m > tuning::sonar_max_range_m) return;
     if (std::fabs(ping.turn_rate_radps) > k_sonar_map_max_turn_radps) return;
-    const int16_t w =
-        (smp.range_m <= tuning::sonar_fuse_near_m) ? tuning::sonar_fuse_weight_near : tuning::sonar_fuse_weight_far;
+    // Close confirmed echoes are accurate (beam <= +-6.5 cm, on axis for a face): they count like the LiDAR, so the
+    // sonars find cubes too (cube completion grows their cells).
+    const bool box = smp.range_m <= tuning::sonar_box_max_m;
+    const int16_t w = box ? tuning::sonar_fuse_weight_box
+                          : ((smp.range_m <= tuning::sonar_fuse_near_m) ? tuning::sonar_fuse_weight_near
+                                                                        : tuning::sonar_fuse_weight_far);
     const perception::sonar_fuse_result r = perception::fuse_sonar_echo(
-        s_map.grid(), ping.sx_m, ping.sy_m, ping.axis_rad, smp.range_m, tuning::sonar_half_beam_rad, w);
+        s_map.grid(), ping.sx_m, ping.sy_m, ping.axis_rad, smp.range_m, tuning::sonar_half_beam_rad, w, box);
     ++s_fuse_count[static_cast<uint8_t>(r)];
+}
+
+// Ultrasonic echoes to the dashboard (record 14, tag 252 confirmed / 253 not): the beam axis at the echo's range.
+core::telem_lidar_points s_echo_rec[2];  // PERCEPT only: [0] confirmed, [1] not
+uint8_t* s_src_p = nullptr;              // PERCEPT only: sensor-source cells (PSRAM), record 47 layer 1
+
+void flush_echoes(uint64_t now_us, size_t k) {
+    if (s_echo_rec[k].count == 0u) return;
+    (void)s_ch_percept.push(now_us, core::telem_record_type::lidar_points, &s_echo_rec[k], sizeof(s_echo_rec[k]));
+    s_echo_rec[k] = core::telem_lidar_points{};
+}
+
+void send_echo(uint64_t now_us, const sonar_ping& ping) {
+    const core::sonar_sample& smp = ping.smp;
+    if (smp.status != core::sample_status::ok || smp.no_echo || !(smp.range_m >= tuning::sonar_min_range_m) ||
+        smp.range_m > tuning::sonar_max_range_m) {
+        return;
+    }
+    const size_t k = ping.confirmed ? 0u : 1u;
+    core::telem_lidar_points& rec = s_echo_rec[k];
+    if (rec.count == 0u) {
+        rec.tag = ping.confirmed ? 252u : 253u;
+        rec.t_us = static_cast<uint32_t>(smp.timestamp_us);
+    }
+    const float x = ping.sx_m + smp.range_m * std::cos(ping.axis_rad);
+    const float y = ping.sy_m + smp.range_m * std::sin(ping.axis_rad);
+    rec.xy_mm[2u * rec.count] = static_cast<int16_t>(std::lround(x * 1000.0f));
+    rec.xy_mm[2u * rec.count + 1u] = static_cast<int16_t>(std::lround(y * 1000.0f));
+    if (++rec.count == 10u) flush_echoes(now_us, k);
 }
 
 void percept_task(void*) {
@@ -1201,6 +1319,9 @@ void percept_task(void*) {
     uint64_t last_plan_snap_us = 0ull;
     uint32_t sonar_hits = 0u;
     uint16_t snap_row = k_rows;    // == rows: no snapshot being sent
+    uint16_t src_chunk = 0xFFFFu;  // sensor-source layer chunk being sent (0xFFFF: none)
+    uint16_t src_seq = 0u;
+    uint64_t last_src_us = 0ull;
     const uint64_t hold_us = static_cast<uint64_t>(
         (tuning::lidar_point_time_offset_us > 0) ? tuning::lidar_point_time_offset_us : 0) + k_pose_margin_us;
 
@@ -1279,10 +1400,33 @@ void percept_task(void*) {
         // Sonar echoes (the ring is always drained).
         sonar_ping ping{};
         while (s_sonar_ring.pop(ping)) {
-            if (mapping && have_map && ping.confirmed) {
-                map_sonar_echo(ping);
-                ++sonar_hits;
+            if (mapping && have_map) {
+                send_echo(now_us, ping);
+                if (ping.confirmed) {
+                    map_sonar_echo(ping);
+                    ++sonar_hits;
+                }
             }
+        }
+        flush_echoes(now_us, 0u);
+        flush_echoes(now_us, 1u);
+
+        // Which sensor found each cell (record 47 layer 1): every second, 8 chunks per tick.
+        if (have_map && s_src_p != nullptr && mapping && src_chunk == 0xFFFFu && now_us - last_src_us >= 1000000ull) {
+            last_src_us = now_us;
+            s_map.grid().source_cells(s_src_p);
+            src_chunk = 0u;
+            ++src_seq;
+        }
+        for (uint16_t k = 0u; k < 8u && src_chunk != 0xFFFFu; ++k) {
+            core::telem_map_grid rec{};
+            if (!core::telem_fill_map_grid(s_src_p, k_cols, k_rows, k_cell_m, k_origin_x_m, k_origin_y_m, 1u, src_seq,
+                                           src_chunk, rec, 1u)) {
+                src_chunk = 0xFFFFu;
+                break;
+            }
+            (void)s_ch_percept.push(now_us, core::telem_record_type::map_grid, &rec, sizeof(rec));
+            ++src_chunk;
         }
 
         // Snapshots (occupied cells only the sonars saw = 3): rows to telemetry every 2 s, to PLAN every 200 ms.
@@ -2319,8 +2463,10 @@ extern "C" void app_main(void) {
     s_plan_p = static_cast<plan_msg*>(heap_caps_malloc(sizeof(plan_msg), MALLOC_CAP_SPIRAM));
     s_loc_x = static_cast<float*>(heap_caps_malloc(k_loc_points * sizeof(float), MALLOC_CAP_SPIRAM));
     s_loc_y = static_cast<float*>(heap_caps_malloc(k_loc_points * sizeof(float), MALLOC_CAP_SPIRAM));
+    s_src_p = static_cast<uint8_t*>(heap_caps_malloc(tuning::max_grid_cells, MALLOC_CAP_SPIRAM));
     if (snaps_mem == nullptr || plans_mem == nullptr || s_comp_p == nullptr || s_inf_p == nullptr ||
-        s_cubes_p == nullptr || s_show_p == nullptr || s_plan_p == nullptr || s_loc_x == nullptr || s_loc_y == nullptr) {
+        s_cubes_p == nullptr || s_show_p == nullptr || s_plan_p == nullptr || s_loc_x == nullptr || s_loc_y == nullptr ||
+        s_src_p == nullptr) {
         ESP_LOGE(k_tag, "PSRAM buffers: allocation FAILED (is PSRAM up?). Nothing will run.");
         serve_ota_only();
     }

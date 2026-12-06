@@ -99,7 +99,10 @@ inline constexpr float sonar_half_beam_hi_rad = 0.35f;  // 10-20 deg half beam
 // agree with the previous ones (range change explained by the robot's own motion along the beam).
 inline constexpr float sonar_agree_m = 0.03f;          // consecutive echoes this close (after motion) agree
 inline constexpr uint8_t sonar_confirm_count = 3u;     // ... this many in a row = a confirmed echo
-inline constexpr float sonar_fuse_near_m = 0.35f;      // confirmed echoes up to here: weight 2 on the map
+inline constexpr float sonar_fuse_near_m = 0.35f;      // confirmed echoes up to here: full weight on the map
+inline constexpr float sonar_box_max_m = 0.25f;        // ... up to here they count like the LiDAR (cube faces): the
+                                                       // beam is <= +-6.5 cm wide there, and on axis for a face
+inline constexpr int16_t sonar_fuse_weight_box = 5;    // <= sonar_box_max_m: one confirmed echo marks the cell
 inline constexpr int16_t sonar_fuse_weight_near = 2;
 inline constexpr int16_t sonar_fuse_weight_far = 1;    // farther: wide arc, half the weight
 inline constexpr int16_t sonar_lidar_free_evidence = -3;  // a cell the LiDAR saw through 3+ times is free

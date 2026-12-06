@@ -5,6 +5,7 @@
 
 #include "occupancy_grid.h"
 #include "sonar_fusion.h"
+#include "types.h"
 
 using namespace perabot;
 using perception::cell_state;
@@ -124,6 +125,29 @@ int main() {
         const auto res = perception::fuse_sonar_echo(s_grid, 0.3f, 0.5f, 0.0f, 0.3f, 0.30f, 5);
         assert(res == sonar_fuse_result::beside || res == sonar_fuse_result::reinforced);
         std::printf("fusion: beside an occupied cell (%d)\n", static_cast<int>(res));
+    }
+    {
+        // Near confirmed echoes count like the LiDAR (cube completion grows them); far ones stay unconfirmed (3).
+        // The source layer tells LiDAR (1), sonar (2) and both (3) apart.
+        fresh_grid();
+        (void)perception::fuse_sonar_echo(s_grid, 0.3f, 0.5f, 0.0f, 0.2f, 0.26f, 5, true);    // near -> (0.5, 0.5)
+        (void)perception::fuse_sonar_echo(s_grid, 0.3f, 0.2f, 0.0f, 0.45f, 0.26f, 5, false);  // far  -> (0.75, 0.2)
+        for (int i = 0; i < 3; ++i) s_grid.add_ray(0.3f, 0.8f, 0.6f, 0.8f);                   // LiDAR -> (0.6, 0.8)
+        (void)perception::fuse_sonar_echo(s_grid, 0.4f, 0.8f, 0.0f, 0.2f, 0.26f, 5, true);    // + sonar on it
+        static core::map_snapshot snap;
+        s_grid.snapshot(snap, 1u, true);
+        static uint8_t src[42 * 42];
+        s_grid.source_cells(src);
+        int nc = 0;
+        int nr = 0;
+        assert(s_grid.world_to_cell(0.5f, 0.5f, nc, nr));
+        assert(snap.grid[nr * 42 + nc] == 2u && src[nr * 42 + nc] == 2u);
+        assert(s_grid.world_to_cell(0.75f, 0.2f, nc, nr));
+        assert(snap.grid[nr * 42 + nc] == 3u && src[nr * 42 + nc] == 2u);
+        assert(s_grid.world_to_cell(0.6f, 0.8f, nc, nr));
+        assert(snap.grid[nr * 42 + nc] == 2u && src[nr * 42 + nc] == 3u);
+        assert(src[0] == 0u);  // fixed wall: not a sensor find
+        std::printf("near sonar cells count like LiDAR; source layer LiDAR / sonar / both\n");
     }
     std::printf("test_sonar_fusion: all passed\n");
     return 0;
