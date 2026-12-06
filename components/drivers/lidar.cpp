@@ -245,8 +245,25 @@ void lidar_driver::consume_byte(uint8_t b, uint64_t byte_time_us) noexcept {
     }
 }
 
+void lidar_driver::set_motor_enabled(bool on) noexcept {
+    if (on == motor_on_) return;
+    motor_on_ = on;
+    rpm_integral_ = 0.0f;
+    last_rpm_pi_us_ = 0ULL;
+    measured_rpm_ = 0.0f;
+    if (on) {
+        stopped_for_safety_ = false;
+        last_good_pkt_us_ = 0ULL;
+        state_ = core::health_state::health_ok;
+        motor_duty01_ = 0.50f;
+    } else {
+        motor_duty01_ = 0.0f;
+    }
+    if (motor_pwm_ != nullptr) (void)motor_pwm_->set_duty(motor_duty01_);
+}
+
 void lidar_driver::update_rpm_pi(uint64_t now_us) noexcept {
-    if (motor_pwm_ == nullptr || stopped_for_safety_) {
+    if (motor_pwm_ == nullptr || stopped_for_safety_ || !motor_on_) {
         return;
     }
     if (last_rpm_pi_us_ == 0ULL) {
@@ -294,7 +311,7 @@ void lidar_driver::step(uint64_t now_us) noexcept {
 
     update_rpm_pi(now_us);
 
-    if (last_good_pkt_us_ > 0ULL && now_us >= last_good_pkt_us_) {
+    if (motor_on_ && last_good_pkt_us_ > 0ULL && now_us >= last_good_pkt_us_) {
         const uint64_t age_us = now_us - last_good_pkt_us_;
         if (age_us > k_no_pkt_timeout_us) {
             state_ = core::health_state::health_failed;

@@ -4,7 +4,7 @@
 // Trial 1 frame (= dashboard arena frame): origin at the START square's outer corner, x across the field (the
 // door is in the x = 1.22 wall), y along it (2.44 m). ABORT (GPIO0) stops everything.
 //
-// Sequence (one touch of B7; touch again after DONE / a stop to run again from the START square):
+// Sequence (button 2 / B7: tap to pick task 1, hold 1 s to confirm; hold again after DONE / a stop to rerun):
 //   rest     2 s hands off
 //   localise 3 s still: LiDAR points (robot frame) + sonar pings. PLAN fits the START corner (corner_fit): the far
 //            walls give the heading, the near walls the position; if the near walls do not echo (black walls),
@@ -47,6 +47,10 @@
 //   ping at a time), touch button 2 on B7.
 // IMU (core 0, 5 ms): BNO085 UART-RVC -> mailbox. TELEM (core 0): WiFi to the dashboard / telem_rx.py + UART text.
 // Dashboard: Map tab (Trial 1 field: map, completed cubes, plan, start, goal, pose) and Bench tab.
+// LEDs (WS2812 chain on GPIO 42, driven from TELEM): self-test at boot and on a short touch of button 1 while idle
+//   (index 0 red, 1 green, 2 blue for 3 s = which LED is which; then red, green, blue, white on all), then the bench
+//   state on every LED: idle blue (breathing), starting yellow, moving green, recover orange (blinking), done white,
+//   stopped red (blinking).
 // OTA (debug build): tools/ota.py uploads a new image over the hotspot while the robot is idle (waiting / done /
 //   stopped); it is confirmed once WiFi and the OTA server are up again, else the next reboot goes back to the old
 //   one. Touch button 1 (B6) held 3 s while idle boots the other slot (e.g. from the radio-free competition build
@@ -92,6 +96,7 @@
 #include "pose_history.h"
 #include "primitives.h"
 #include "pwm.h"
+#include "rmt.h"
 #include "sonar.h"
 #include "sonar_fusion.h"
 #include "spsc_ring.h"
@@ -149,7 +154,11 @@ constexpr const char* k_password = "";
 #endif
 
 // ---------------------------------------------------------------- sequence
-constexpr uint64_t k_first_rest_us = 2000000ull;  // after a touch: hands off before anything starts
+constexpr uint64_t k_first_rest_us = 2000000ull;  // after the LiDAR is up: hands off before anything starts
+constexpr uint64_t k_btn2_tap_max_us = 600000ull;     // released sooner = a tap (next task)
+constexpr uint64_t k_btn2_hold_us = 1000000ull;       // held this long = confirm
+constexpr uint64_t k_spinup_min_us = 1500000ull;      // LiDAR motor on -> at least this before the run starts
+constexpr uint64_t k_spinup_timeout_us = 10000000ull; // rpm still out of band: give up, back to idle
 constexpr uint64_t k_localise_us = 3000000ull;    // standing scan + sonar pings for the START fix
 constexpr uint64_t k_locate_wait_us = 5000000ull; // PLAN's answer (fits take < 1 s)
 constexpr uint64_t k_map_still_us = 1000000ull;   // mapping still before the first move
@@ -332,6 +341,10 @@ void crit_exit(void* ctx) { portEXIT_CRITICAL(static_cast<portMUX_TYPE*>(ctx)); 
 hal::EspSystemClock s_clock;
 hal::EspUdpLink s_link;
 bool s_link_ok = false;
+hal::EspRmtPixels s_pixels;                    // TELEM only
+std::atomic<uint32_t> s_led_test{0u};          // SENSOR_IO -> TELEM: run the LED self-test again
+// One-shot LED animations on index 0 (setup feedback).
+enum class led_event : uint8_t { none = 0, task1 = 1, task2 = 2, task3 = 3, confirm = 4, refused = 5 };
 hal::EspOtaServer s_ota;                       // debug builds: uploads over WiFi (tools/ota.py)
 std::atomic<bool> s_ota_allow{true};           // CTRL -> OTA: the robot is idle (motors off), uploads allowed
 hal::EspI2cBus s_i2c;
@@ -380,7 +393,17 @@ uint8_t s_loc_sonar_echoes[k_sonars];
 uint8_t s_loc_sonar_pings[k_sonars];
 
 std::atomic<bool> s_stby_want{false};
-std::atomic<bool> s_start_request{false};
+// Task select (button 2): SENSOR_IO counts taps (< 0.6 s) and holds (>= 1 s); CTRL picks / confirms when idle.
+std::atomic<uint32_t> s_btn2_taps{0u};
+std::atomic<uint32_t> s_btn2_holds{0u};
+std::atomic<bool> s_lidar_on{false};         // CTRL -> LIDAR: motor on (off at power-on and when idle)
+std::atomic<bool> s_sonar_on{false};         // CTRL -> SENSOR_IO: ping the sonars (off at power-on and when idle)
+std::atomic<uint32_t> s_led_event{0u};       // CTRL -> TELEM: (count << 4) | led_event kind
+std::atomic<bool> s_tasks_ok{true};          // app_main -> TELEM: false = a task could not be created
+void post_led_event(led_event e) {
+    const uint32_t old = s_led_event.load();
+    s_led_event.store((((old >> 4) + 1u) << 4) | static_cast<uint32_t>(e));
+}
 std::atomic<bool> s_collect{false};          // CTRL -> PERCEPT, SENSOR_IO: gather the START fix data
 std::atomic<uint32_t> s_loc_request{0u};     // CTRL -> PLAN: fit the START corner now
 std::atomic<bool> s_loc_last_try{false};     // CTRL -> PLAN: no fix this time = go on from the best guess
@@ -590,6 +613,10 @@ void ctrl_task(void*) {
     size_t path_n = 0u;           // points in s_path_x/y (the path being aimed at / followed)
     float prev_yaw_rad = 0.0f;
     uint32_t pose_seq = 0u;
+    uint8_t task_sel = 0u;           // 0 none (power-on), 1..3 picked by button 2 taps
+    uint32_t taps_seen = s_btn2_taps.load();
+    uint32_t holds_seen = s_btn2_holds.load();
+    uint64_t spinup_since_us = 0ull; // task 1 confirmed, waiting for the LiDAR rpm
     core::imu_sample imu{};
     s_pi_left.set_gains(wheel_gains());
     s_pi_right.set_gains(wheel_gains());
@@ -725,21 +752,62 @@ void ctrl_task(void*) {
         }
 
         // ---- sequencer
-        const bool touched = s_start_request.exchange(false);
+        // Button 2: taps pick the task (1 -> 2 -> 3 -> 1, blink red / green / blue), a 1 s hold confirms it
+        // (double white blink). Task 1 then spins the LiDAR up and starts once its rpm is in band.
+        const uint32_t taps = s_btn2_taps.load();
+        const uint32_t holds = s_btn2_holds.load();
+        const bool tapped = taps != taps_seen;
+        const bool held = holds != holds_seen;
+        taps_seen = taps;
+        holds_seen = holds;
         perabot::control::primitive_output po{};
         bool step_done = false;  // the running primitive finished this tick
         const bool idle = ph == bench_phase::waiting || ph == bench_phase::done || ph == bench_phase::halted;
-        s_ota_allow.store(idle && !touched);
-        if (idle && touched && s_ota.busy()) {
-            (void)s_ch_ctrl.push_text(now_us, "OTA upload running: no start");
-        } else if (idle && touched) {
-            if (!lidar_rpm_ok()) {
+        const bool spinning_up = spinup_since_us != 0ull;
+        s_ota_allow.store(idle && !spinning_up && !tapped && !held);
+        if (idle && !spinning_up) {
+            s_lidar_on.store(false);
+            s_sonar_on.store(false);
+        }
+        if (idle && !spinning_up && tapped) {
+            task_sel = static_cast<uint8_t>(task_sel % 3u + 1u);
+            post_led_event(static_cast<led_event>(task_sel));
+            if (ph != bench_phase::waiting) enter(bench_phase::waiting, now_us);  // the old result's LED goes off
+            char line[48];
+            std::snprintf(line, sizeof(line), "task %u selected: hold button 2 to confirm", task_sel);
+            (void)s_ch_ctrl.push_text(now_us, line);
+        } else if (idle && !spinning_up && held) {
+            if (task_sel == 0u) {
+                post_led_event(led_event::refused);
+                (void)s_ch_ctrl.push_text(now_us, "no task selected: tap button 2 first");
+            } else if (s_ota.busy()) {
+                post_led_event(led_event::refused);
+                (void)s_ch_ctrl.push_text(now_us, "OTA upload running: no start");
+            } else if (task_sel != 1u) {
+                post_led_event(led_event::confirm);
+                char line[48];
+                std::snprintf(line, sizeof(line), "task %u confirmed: not written yet", task_sel);
+                (void)s_ch_ctrl.push_text(now_us, line);
+            } else {
+                post_led_event(led_event::confirm);
+                s_lidar_on.store(true);
+                s_sonar_on.store(true);
+                spinup_since_us = now_us;
+                (void)s_ch_ctrl.push_text(now_us, "task 1 confirmed: LiDAR spinning up");
+            }
+        } else if (idle && spinning_up) {
+            if (now_us - spinup_since_us > k_spinup_timeout_us) {
+                spinup_since_us = 0ull;
+                s_lidar_on.store(false);
+                s_sonar_on.store(false);
+                post_led_event(led_event::refused);
                 char a[16];
                 char line[64];
                 fmt_tenths(a, sizeof(a), static_cast<int32_t>(s_lidar_rpm_x10.load()));
-                std::snprintf(line, sizeof(line), "LIDAR rpm %s not in band yet: touch again", a);
+                std::snprintf(line, sizeof(line), "LIDAR rpm %s not in band after 10 s: not started", a);
                 (void)s_ch_ctrl.push_text(now_us, line);
-            } else {
+            } else if (lidar_rpm_ok() && now_us - spinup_since_us >= k_spinup_min_us) {
+                spinup_since_us = 0ull;
                 // Not localised yet: the estimator's own frame (the robot at the touch) until the START fix.
                 s_est.init(core::pose{}, geometry::wheel_track_m, -imu.yaw_rad, 0.0f);
                 s_hist.clear();
@@ -1124,7 +1192,7 @@ void ctrl_task(void*) {
             motors_on(false);
             enter(bench_phase::done, now_us);
             char line[64];
-            std::snprintf(line, sizeof(line), "DONE (start by %s): touch to run again", by_sonar ? "sonar" : "lidar");
+            std::snprintf(line, sizeof(line), "DONE (start by %s): hold button 2 to run again", by_sonar ? "sonar" : "lidar");
             (void)s_ch_ctrl.push_text(now_us, line);
         }
 
@@ -1207,6 +1275,7 @@ void lidar_task(void*) {
         return;
     }
     s_lidar.set_angle_calib(geometry::lidar_pose.yaw_rad, geometry::lidar_direction_sign);  // 6b-1
+    s_lidar.set_motor_enabled(false);  // still at power-on: CTRL turns it on when task 1 is confirmed
     s_lidar_uart.flush();
 
     TickType_t wake = xTaskGetTickCount();
@@ -1220,6 +1289,7 @@ void lidar_task(void*) {
         const uint64_t period_us = now_us - prev_us;
         prev_us = now_us;
 
+        s_lidar.set_motor_enabled(s_lidar_on.load());
         s_lidar.step(now_us);
         const uint32_t rpm_x10 = static_cast<uint32_t>(std::lround(s_lidar.current_rpm() * 10.0f));
         s_lidar_rpm_x10.store(rpm_x10);
@@ -2152,6 +2222,9 @@ void sensor_io_task(void*) {
     uint64_t last_btn_us = 0ull;
     uint8_t last_buttons = 0xFFu;
     uint64_t btn1_since_us = 0ull;
+    uint64_t btn2_since_us = 0ull;
+    bool btn2_held_sent = false;
+    bool sonar_was_on = false;
     uint32_t sonar_seq[k_sonars]{};
     loop_window win{};
     win.window_start_us = prev_us;
@@ -2197,7 +2270,10 @@ void sensor_io_task(void*) {
             portEXIT_CRITICAL(&s_sonar_mux);
         }
         was_collecting = collecting;
-        s_sonars.step(now_us);
+        const bool sonar_on = s_sonar_on.load();
+        if (sonar_on && !sonar_was_on) s_sonar_filter.reset();  // no echoes from the last run
+        sonar_was_on = sonar_on;
+        if (sonar_on) s_sonars.step(now_us);  // silent until a task is confirmed
         for (uint8_t id = 0u; id < k_sonars; ++id) {
             const core::sonar_sample smp = s_sonars.latest(id);
             if (smp.seq == sonar_seq[id] || smp.timestamp_us == 0ull) continue;
@@ -2213,23 +2289,38 @@ void sensor_io_task(void*) {
             (void)s_ch_io.push(now_us, core::telem_record_type::sonar_sample, &rec, sizeof(rec));
         }
 
-        // Touch button 2 (B7) at 50 Hz: a press (released -> touched edge) starts the sequence.
+        // Touch buttons at 50 Hz. Button 2 (B7): released within 0.6 s = tap (next task), held 1 s = confirm.
         if (now_us - last_btn_us >= timing::btn_poll_period_us) {
             last_btn_us = now_us;
             uint8_t gpiob = 0u;
             if (s_i2c.read_reg(pins::mcp23017_addr, k_mcp_gpiob_reg, &gpiob, 1u)) {
                 const uint8_t raw = gpiob & (pins::mcp_btn_task1_bit | pins::mcp_btn_task2_bit);
                 const uint8_t touched = pins::mcp_btn_active_high ? raw : static_cast<uint8_t>(~raw & (pins::mcp_btn_task1_bit | pins::mcp_btn_task2_bit));
-                if (raw != last_buttons) {
-                    const bool was_touched = pins::mcp_btn_active_high ? (last_buttons & pins::mcp_btn_task2_bit) != 0u
-                                                                       : (last_buttons & pins::mcp_btn_task2_bit) == 0u;
-                    if (last_buttons != 0xFFu && !was_touched && (touched & pins::mcp_btn_task2_bit) != 0u) {
-                        s_start_request.store(true);
-                        (void)s_ch_io.push_text(now_us, "touch button 2 pressed");
-                    }
-                }
+                const bool first_read = last_buttons == 0xFFu;
                 last_buttons = raw;
-                // Touch button 1 (B6) held 3 s while the robot is idle: boot the other app slot (OTA, no cable).
+                if ((touched & pins::mcp_btn_task2_bit) != 0u) {
+                    // A finger already on it at power-on is not a press.
+                    if (btn2_since_us == 0ull && !first_read) btn2_since_us = now_us;
+                    if (btn2_since_us != 0ull && !btn2_held_sent && now_us - btn2_since_us >= k_btn2_hold_us) {
+                        btn2_held_sent = true;
+                        s_btn2_holds.fetch_add(1u);
+                        (void)s_ch_io.push_text(now_us, "button 2 held: confirm");
+                    }
+                } else {
+                    if (btn2_since_us != 0ull && !btn2_held_sent && now_us - btn2_since_us <= k_btn2_tap_max_us) {
+                        s_btn2_taps.fetch_add(1u);
+                        (void)s_ch_io.push_text(now_us, "button 2 tap");
+                    }
+                    btn2_since_us = 0ull;
+                    btn2_held_sent = false;
+                }
+                // Touch button 1 (B6) while idle: a short touch (< 1 s) runs the LED self-test again; held 3 s
+                // boots the other app slot (OTA, no cable).
+                if ((touched & pins::mcp_btn_task1_bit) == 0u && btn1_since_us != 0ull &&
+                    now_us - btn1_since_us < 1000000ull && s_ota_allow.load()) {
+                    s_led_test.fetch_add(1u);
+                    (void)s_ch_io.push_text(now_us, "touch button 1: LED self-test");
+                }
                 if ((touched & pins::mcp_btn_task1_bit) != 0u && s_ota_allow.load()) {
                     if (btn1_since_us == 0ull) btn1_since_us = now_us;
                     if (now_us - btn1_since_us >= 3000000ull) {
@@ -2315,18 +2406,170 @@ void print_record(const core::log_record& rec) {
     }
 }
 
+// ---------------------------------------------------------------- LEDs (from TELEM, core 0)
+constexpr size_t k_leds = 3u;          // the 2 setup LEDs + the colour sensor's (writing a missing one is harmless)
+constexpr uint8_t k_led_max = 40u;     // of 255: bright enough indoors, ~10 mA per LED
+constexpr uint64_t k_led_test_us = 3000000ull + 4u * 600000ull + 1500000ull;
+
+hal::rgb8 scale(hal::rgb8 c, float f) {
+    auto k = [&](uint8_t v) { return static_cast<uint8_t>(std::lround(static_cast<float>(v) * f)); };
+    return hal::rgb8{k(c.r), k(c.g), k(c.b)};
+}
+
+// The self-test frame at time t into it; false once it is over.
+bool led_test_frame(uint64_t t, hal::rgb8* px) {
+    const hal::rgb8 r{k_led_max, 0, 0}, g{0, k_led_max, 0}, b{0, 0, k_led_max}, w{k_led_max, k_led_max, k_led_max};
+    if (t < 3000000ull) {  // which is which: index 0 red, 1 green, 2 blue
+        px[0] = r;
+        px[1] = g;
+        px[2] = b;
+        return true;
+    }
+    t -= 3000000ull;
+    const hal::rgb8 seq[4] = {r, g, b, w};
+    if (t < 4u * 600000ull) {  // each colour on every LED (a dead colour channel shows here)
+        for (size_t i = 0u; i < k_leds; ++i) px[i] = seq[t / 600000ull];
+        return true;
+    }
+    t -= 4u * 600000ull;
+    if (t < 1500000ull) {  // white ramp up and down: smooth = the timing is right
+        const float f = 1.0f - std::fabs(static_cast<float>(t) / 750000.0f - 1.0f);
+        for (size_t i = 0u; i < k_leds; ++i) px[i] = scale(w, f);
+        return true;
+    }
+    return false;
+}
+
+// One-shot animation frame on index 0, t after the event; false once it is over.
+//  task 1/2/3: one 300 ms blink red / green / blue; confirm: two quick white blinks; refused: three quick red.
+bool led_event_frame(led_event e, uint64_t t, hal::rgb8& px) {
+    const hal::rgb8 off{0, 0, 0};
+    switch (e) {
+        case led_event::task1:
+        case led_event::task2:
+        case led_event::task3: {
+            if (t >= 300000ull) return false;
+            px = (e == led_event::task1) ? hal::rgb8{k_led_max, 0, 0}
+                 : (e == led_event::task2) ? hal::rgb8{0, k_led_max, 0} : hal::rgb8{0, 0, k_led_max};
+            return true;
+        }
+        case led_event::confirm:
+        case led_event::refused: {
+            const uint64_t blinks = (e == led_event::confirm) ? 2u : 3u;
+            const uint64_t k_half_us = 100000ull;  // 100 ms on, 100 ms off
+            if (t >= blinks * 2u * k_half_us) return false;
+            const bool on = (t / k_half_us) % 2u == 0u;
+            px = !on ? off : (e == led_event::confirm) ? hal::rgb8{k_led_max, k_led_max, k_led_max}
+                                                         : hal::rgb8{k_led_max, 0, 0};
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+// The bench state on index 0 while a task runs (off at power-on / after a tap; index 1 is kept for later).
+void led_state_frame(uint64_t now_us, hal::rgb8* px) {
+    const auto ph = static_cast<bench_phase>(s_phase.load());
+    const bool blink = (now_us / 250000ull) % 2u == 0u;
+    hal::rgb8 c{0, 0, k_led_max};
+    switch (ph) {
+        case bench_phase::waiting: c = hal::rgb8{0, 0, 0}; break;
+        case bench_phase::rest:
+        case bench_phase::localise:
+        case bench_phase::locating:
+        case bench_phase::map: c = hal::rgb8{k_led_max, k_led_max, 0}; break;
+        case bench_phase::recover: c = blink ? hal::rgb8{k_led_max, k_led_max / 3u, 0} : hal::rgb8{0, 0, 0}; break;
+        case bench_phase::settle:
+        case bench_phase::done: c = hal::rgb8{k_led_max, k_led_max, k_led_max}; break;
+        case bench_phase::halted: c = blink ? hal::rgb8{k_led_max, 0, 0} : hal::rgb8{0, 0, 0}; break;
+        default: c = hal::rgb8{0, k_led_max, 0}; break;  // exit, look, spin, plan, drive, door, aim, scan
+    }
+    px[0] = c;
+}
+
 void telem_task(void*) {
     core::telem_frame_builder frame;
     uint32_t frame_seq = 0u;
     TickType_t wake = xTaskGetTickCount();
     uint64_t last_link_print_us = 0ull;
     bool confirmed = false;
+    bool boot_reported = false;
+    // LEDs: RMT set up here so its interrupt is on core 0.
+    const bool leds_ok = s_pixels.init(pins::rgb_chain_din_gpio, k_leds);
+    std::printf("LEDs on GPIO %d: %s\n", pins::rgb_chain_din_gpio, leds_ok ? "ok" : "RMT init FAILED");
+    uint32_t led_test_seen = s_led_test.load();
+    uint64_t led_test_start_us = 0ull;  // power-on: LEDs stay off (button 1 short touch = self-test)
+    uint32_t led_event_seen = s_led_event.load();
+    led_event led_ev = led_event::none;
+    uint64_t led_ev_start_us = 0ull;
+    uint8_t led_step_printed = 0xFFu;
+    hal::rgb8 led_last[k_leds]{};
+    bool led_any = false;
 
     for (;;) {
         (void)xTaskDelayUntil(&wake, ticks_at_least_one(static_cast<uint32_t>(timing::telem_frame_period_us / 1000ull)));
         const uint64_t now_us = s_clock.now_us();
 
         s_link.poll(now_us);
+
+        // LEDs: the self-test (boot, or button 1), else the bench state. Written only when something changes.
+        if (leds_ok) {
+            const uint32_t req = s_led_test.load();
+            if (req != led_test_seen) {
+                led_test_seen = req;
+                led_test_start_us = now_us;
+                led_step_printed = 0xFFu;
+            }
+            const uint32_t ev = s_led_event.load();
+            if (ev != led_event_seen) {
+                led_event_seen = ev;
+                led_ev = static_cast<led_event>(ev & 0x0Fu);
+                led_ev_start_us = now_us;
+            }
+            hal::rgb8 px[k_leds]{};
+            const uint64_t t = now_us - led_test_start_us;
+            const bool testing = led_test_start_us != 0ull && led_test_frame(t, px);
+            if (testing) {
+                const uint8_t step = (t < 3000000ull) ? 0u : (t < 5400000ull ? 1u : 2u);
+                if (step != led_step_printed) {
+                    led_step_printed = step;
+                    static constexpr const char* k_steps[3] = {
+                        "LED test 1/3: index 0 RED, index 1 GREEN, index 2 BLUE (3 s)",
+                        "LED test 2/3: all red, green, blue, white (0.6 s each)",
+                        "LED test 3/3: white fade up and down"};
+                    std::printf("%s\n", k_steps[step]);
+                    (void)s_ch_telem.push_text(now_us, step == 0u ? "LED test: 0 red 1 green 2 blue" :
+                                                       (step == 1u ? "LED test: all R, G, B, W" : "LED test: white fade"));
+                }
+            } else {
+                led_test_start_us = 0ull;
+                led_state_frame(now_us, px);
+                if (!s_tasks_ok.load()) px[0] = ((now_us / 100000ull) % 2u == 0u) ? hal::rgb8{k_led_max, 0, 0} : hal::rgb8{0, 0, 0};
+                if (led_ev != led_event::none && !led_event_frame(led_ev, now_us - led_ev_start_us, px[0])) {
+                    led_ev = led_event::none;
+                }
+            }
+            bool changed = !led_any;
+            for (size_t i = 0u; i < k_leds; ++i) {
+                changed = changed || px[i].r != led_last[i].r || px[i].g != led_last[i].g || px[i].b != led_last[i].b;
+            }
+            if (changed) {
+                led_any = s_pixels.write_pixels(px, k_leds);
+                for (size_t i = 0u; i < k_leds; ++i) led_last[i] = px[i];
+            }
+        }
+
+        // Boot report once (the dashboard log shows whether every task exists and the internal RAM left).
+        if (!boot_reported && now_us >= 3000000ull) {
+            boot_reported = true;
+            char line[64];
+            std::snprintf(line, sizeof(line), "boot: %s, iram %u free, blk %u",
+                          s_tasks_ok.load() ? "tasks ok" : "TASK MISSING",
+                          static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+                          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+            (void)s_ch_telem.push_text(now_us, line);
+        }
         // An uploaded image confirms itself once it has shown it can take the next upload (and ran 10 s).
         if (!confirmed && s_ota.running() && s_link.has_ip() && now_us >= 10000000ull) {
             confirmed = true;
@@ -2496,21 +2739,39 @@ extern "C" void app_main(void) {
                     "corner, look-around, plan, drive to (%.3f, %.3f) through the door at %.2f m/s.",
              static_cast<double>(k_goal_x_m), static_cast<double>(k_goal_y_m), static_cast<double>(k_drive_mps));
 
-    // SENSOR_IO first: STBY low before anything else runs, and its handle exists before CTRL can notify it.
-    (void)xTaskCreatePinnedToCore(sensor_io_task, "SENSOR_IO", timing::stack_bytes_sensor_io, nullptr,
-                                  timing::prio_sensor_io, &s_sensor_io_handle, timing::core_io_and_mission);
-    (void)xTaskCreatePinnedToCore(imu_task, "IMU", timing::stack_bytes_imu, nullptr, timing::prio_imu, nullptr,
-                                  timing::core_io_and_mission);
-    (void)xTaskCreatePinnedToCore(lidar_task, "LIDAR", timing::stack_bytes_lidar, nullptr, timing::prio_lidar,
-                                  nullptr, timing::core_io_and_mission);
-    (void)xTaskCreatePinnedToCore(percept_task, "PERCEPT", timing::stack_bytes_percept, nullptr,
-                                  timing::prio_percept, nullptr, timing::core_io_and_mission);
-    (void)xTaskCreatePinnedToCore(plan_task, "PLAN", timing::stack_bytes_mission, nullptr, timing::prio_mission,
-                                  nullptr, timing::core_io_and_mission);
-    (void)xTaskCreatePinnedToCore(telem_task, "TELEM", timing::stack_bytes_telem, nullptr, timing::prio_telem,
-                                  nullptr, timing::core_io_and_mission);
-    (void)xTaskCreatePinnedToCore(ctrl_task, "CTRL", timing::stack_bytes_ctrl, nullptr, timing::prio_ctrl, nullptr,
-                                  timing::core_ctrl);
+    // SENSOR_IO first: STBY low before anything else runs, and its handle exists before CTRL can notify it. CTRL
+    // next: it is the one that must exist (from 6 Dec 14:19 the LED build left too little internal RAM and CTRL,
+    // created last, silently failed: buttons were seen, nothing acted on them). PERCEPT and PLAN (8 KB stacks, no
+    // flash writes, no ISR work) run on PSRAM stacks to keep internal RAM free.
+    bool tasks_ok = true;
+    auto made = [&](BaseType_t r, const char* name) {
+        if (r != pdPASS) {
+            tasks_ok = false;
+            ESP_LOGE(k_tag, "task %s NOT created (internal RAM %u free)", name,
+                     static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+        }
+    };
+    auto made_ext = [&](TaskFunction_t fn, const char* name, uint32_t stack, UBaseType_t prio) {
+        BaseType_t r = xTaskCreatePinnedToCoreWithCaps(fn, name, stack, nullptr, prio, nullptr,
+                                                       timing::core_io_and_mission, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (r != pdPASS) {
+            r = xTaskCreatePinnedToCore(fn, name, stack, nullptr, prio, nullptr, timing::core_io_and_mission);
+        }
+        made(r, name);
+    };
+    made(xTaskCreatePinnedToCore(sensor_io_task, "SENSOR_IO", timing::stack_bytes_sensor_io, nullptr,
+                                 timing::prio_sensor_io, &s_sensor_io_handle, timing::core_io_and_mission), "SENSOR_IO");
+    made(xTaskCreatePinnedToCore(ctrl_task, "CTRL", timing::stack_bytes_ctrl, nullptr, timing::prio_ctrl, nullptr,
+                                 timing::core_ctrl), "CTRL");
+    made(xTaskCreatePinnedToCore(imu_task, "IMU", timing::stack_bytes_imu, nullptr, timing::prio_imu, nullptr,
+                                 timing::core_io_and_mission), "IMU");
+    made(xTaskCreatePinnedToCore(lidar_task, "LIDAR", timing::stack_bytes_lidar, nullptr, timing::prio_lidar,
+                                 nullptr, timing::core_io_and_mission), "LIDAR");
+    made_ext(percept_task, "PERCEPT", timing::stack_bytes_percept, timing::prio_percept);
+    made_ext(plan_task, "PLAN", timing::stack_bytes_mission, timing::prio_mission);
+    made(xTaskCreatePinnedToCore(telem_task, "TELEM", timing::stack_bytes_telem, nullptr, timing::prio_telem,
+                                 nullptr, timing::core_io_and_mission), "TELEM");
+    s_tasks_ok.store(tasks_ok);
     vTaskDelay(pdMS_TO_TICKS(100));
     ESP_LOGI(k_tag, "internal RAM after start: %u free, largest block %u",
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),

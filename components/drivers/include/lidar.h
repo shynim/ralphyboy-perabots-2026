@@ -25,6 +25,10 @@ public:
               core::mailbox<core::obstacle_summary>* obs_out = nullptr) noexcept;
 
     void set_angle_calib(float angle_offset_rad, float direction_sign = 1.0f) noexcept;
+    // Motor on/off (on after init). Off: duty 0, no rpm loop, and the silence that follows is not a fault. On again:
+    // the rpm loop starts from its open-loop duty and the silence watch restarts.
+    void set_motor_enabled(bool on) noexcept;
+    bool motor_enabled() const noexcept { return motor_on_; }
     void step(uint64_t now_us) noexcept;
 
     core::lidar_sector latest() const noexcept { return latest_sector_; }
@@ -59,6 +63,7 @@ private:
 
     float measured_rpm_{0.0f};
     float motor_duty01_{0.5f};
+    bool motor_on_{true};
     float rpm_integral_{0.0f};
     uint64_t last_rpm_pi_us_{0ULL};
     uint64_t last_good_pkt_us_{0ULL};
