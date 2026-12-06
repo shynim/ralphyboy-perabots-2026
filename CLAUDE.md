@@ -29,7 +29,7 @@ The design source is the "PeraBots Robot Software Architecture" doc plus arch.md
 - Methods are `noexcept`; no exceptions, no RTTI, no heap after init, `float` not `double`, fixed-size arrays only, units in names (`_m`, `_rad`, `_us`, `_mps`, `_radps`).
 - Headers live in `components/<comp>/include/*.h` with `#pragma once`. Comments are short and explain why.
 - HAL `.cpp` files wrap ESP-IDF code in `#if defined(ESP_PLATFORM)`, with host fallbacks/test injectors (`inject_test_pulse`, `set_test_count`), so they also compile under g++.
-- Only `perabot_hal/` and `system/` (and bench `main.cpp`) include ESP-IDF/FreeRTOS headers.
+- Only `perabot_hal/` and `system/` (and the bench `main/`) include ESP-IDF/FreeRTOS headers.
 - The user commits per phase/test with short lowercase messages ("phase 2 deskew added and tested"). Commit only when asked.
 
 ## Architecture essentials (from the arch doc)
@@ -43,9 +43,12 @@ The design source is the "PeraBots Robot Software Architecture" doc plus arch.md
 ```
 CMakeLists.txt        EXTRA_COMPONENT_DIRS: config core perabot_hal drivers perception control estimation planning
                       (mission system commented out). When enabling a component, add its missing .cpp files to SRCS.
-main/main.cpp         CURRENT bench = Trial 1 (k_tag "l2_trial1", ~2.6k lines): START corner localisation, exit,
-                      look-around, plan to the door, drive with replans, sonar fusion, never-stop recovery, OTA,
-                      button-2 task select + LEDs. Workflow: develop in main/, once passed copy to apps/<name>/main/.
+main/                 CURRENT bench = Trial 1 (k_tag "l2_trial1"), split by task on 6 Dec (was one 2.8k-line main.cpp
+                      at 1c3d013, behaviour unchanged). READ main/README.md FIRST: module map + the Trial 1 sequence.
+                      common/app.h (shared types + extern cross-task state), common/app_config.h (k_ constants),
+                      ctrl/ (ctrl_loop class: ctrl_task.cpp loop stages, ctrl_trial1.cpp = Trial 1 logic), io/,
+                      percept/, plan/ (plan_internal.h), telem/, app_main.cpp. Namespace perabot::app.
+                      Workflow: develop in main/, once passed copy to apps/<name>/main/.
 apps/<name>/          standalone passed benches (../../components + root sdkconfig.defaults, no OTA): l0_boot_expander,
                       l1_imu_bench, l1_lidar_bench, l1_motors_encoders, l1_telem_bench, l2_t1_io_motors, l2_t1_io_sonars,
                       l2_t1_realtime, l2_motor_id, l2_wheel_loop, l2_odom_calib, l2_motion, l2_path, l2_lidar_calib,
@@ -90,7 +93,7 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
 - Touch buttons: MCP23017 B6 = button 1, B7 = button 2, active high (confirmed). WS2812 chain on GPIO 42: 2 setup LEDs + a colour-sensor LED to be soldered; `pins.h` indices (0 colour sensor, 1 task LED) are NOT verified: the self-test (button 1 short touch) shows index 0 red, 1 green, 2 blue: ask the user which is which.
 - Partition table changes need one cable flash; otherwise flash over OTA (the cable is unreliable).
 
-## Trial 1 bench (main.cpp) behaviour, 6 Dec
+## Trial 1 bench (main/) behaviour, 6 Dec
 - Power-on: nothing runs (LiDAR motor off via `set_motor_enabled(false)`, sonars silent, LEDs off). Button 2 tap (< 0.6 s) cycles task 1 -> 2 -> 3, LED index 0 blinks red / green / blue; hold 1 s = confirm (double white blink, 3 red = refused). Task 1: LiDAR on, the run starts when rpm is in band (>= 1.5 s, gives up after 10 s); tasks 2/3 only confirm (not written). Done / halted -> LiDAR + sonars off. During a run index 0 shows the phase colour. Button 1: short = LED self-test, held 3 s while idle = boot the other OTA slot. **Works on the robot (6 Dec, f1286dc). Next: button 1 + LED index 1 (user will specify).**
 - Run: 2 s rest -> 3 s still (LiDAR points + sonar pings) -> `fit_start_corner` (else sonar fit, else guess) -> trial frame (START outer corner, x across 1.22 m, y along 2.44 m; geometry.h trial1_*, measure the real arena) -> `plan_start_exit` (no spin in the corner, gripper at the rear) -> 360 look-around -> A* to (1.10, 2.22) -> drive with replans -> turn to +x -> through the door to (1.275, 2.22).
 - Planner: map snapshot -> `complete_cubes` (only with a straight face; completed boxes kept for the whole run, `s_trusted`) -> inflate 9 cm -> A* (8-connected) -> `smooth_path` with pivots >= 10.5 cm clear. Occupied latch: rays never clear a cell.

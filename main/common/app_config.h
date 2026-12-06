@@ -1,0 +1,143 @@
+// Trial 1 bench constants (task periods, sequence timing, speeds, field, sonar safety, recovery). Robot-wide
+// values (pins, geometry, tuning, timing) stay in components/config; these are the bench's own choices.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#include "geometry.h"
+#include "pins.h"
+#include "sdkconfig.h"
+#include "telem.h"
+#include "timing.h"
+#include "tuning.h"
+#include "units.h"
+
+namespace perabot::app {
+
+namespace pins = perabot::config::pins;
+namespace geometry = perabot::config::geometry;
+namespace timing = perabot::config::timing;
+namespace tuning = perabot::config::tuning;
+namespace core = perabot::core;
+
+inline constexpr const char* k_tag = "l2_trial1";
+inline constexpr uint32_t k_ctrl_period_ms = 5u;
+inline constexpr uint32_t k_io_wait_ms = 5u;              // SENSOR_IO also wakes on its own every 5 ms
+inline constexpr uint64_t k_ctrl_late_us = 6000ull;
+inline constexpr uint64_t k_io_late_us = 10000ull;
+inline constexpr uint32_t k_imu_period_ms = 5u;           // RVC sends every 10 ms; polling at 5 ms keeps timestamps tight
+inline constexpr uint64_t k_imu_late_us = 10000ull;
+inline constexpr size_t k_imu_uart_rx_bytes = 1024u;
+inline constexpr uint32_t k_lidar_period_ms = 5u;
+inline constexpr uint64_t k_lidar_late_us = 10000ull;
+inline constexpr size_t k_lidar_uart_rx_bytes = 2048u;
+inline constexpr uint32_t k_percept_period_ms = 5u;
+inline constexpr uint64_t k_percept_late_us = 20000ull;
+inline constexpr uint32_t k_glitch_filter_ns = 1000u;
+inline constexpr uint8_t k_mcp_gpiob_reg = 0x13u;         // MCP23017 GPIOB: touch buttons B6/B7 (pins::mcp_btn_*)
+inline constexpr size_t k_sonars = geometry::sonar_count;
+
+#if defined(CONFIG_PERABOT_TELEM_WIFI)
+inline constexpr const char* k_ssid = CONFIG_PERABOT_TELEM_WIFI_SSID;
+inline constexpr const char* k_password = CONFIG_PERABOT_TELEM_WIFI_PASSWORD;
+#else
+inline constexpr const char* k_ssid = "";
+inline constexpr const char* k_password = "";
+#endif
+
+// ---- run sequence
+inline constexpr uint64_t k_first_rest_us = 2000000ull;  // after the LiDAR is up: hands off before anything starts
+inline constexpr uint64_t k_btn2_tap_max_us = 600000ull;     // released sooner = a tap (next task)
+inline constexpr uint64_t k_btn2_hold_us = 1000000ull;       // held this long = confirm
+inline constexpr uint64_t k_spinup_min_us = 1500000ull;      // LiDAR motor on -> at least this before the run starts
+inline constexpr uint64_t k_spinup_timeout_us = 10000000ull; // rpm still out of band: give up, back to idle
+inline constexpr uint64_t k_localise_us = 3000000ull;    // standing scan + sonar pings for the START fix
+inline constexpr uint64_t k_locate_wait_us = 5000000ull; // PLAN's answer (fits take < 1 s)
+inline constexpr uint64_t k_map_still_us = 1000000ull;   // mapping still before the first move
+inline constexpr uint64_t k_look_wait_us = 2000000ull;
+inline constexpr uint64_t k_settle_us = 1000000ull;
+inline constexpr float k_drive_mps = 0.12f;              // slow: more pings per cm, gentler stops (user, 6 Dec)
+inline constexpr float k_exit_mps = 0.07f;
+inline constexpr float k_door_mps = 0.10f;
+inline constexpr float k_turn_radps = 0.6f;              // corners; + heading correction stays well under the 1.0 map gate
+inline constexpr float k_spin_radps = 0.5f;              // look-around spins: slow, more LiDAR and sonar per degree
+inline constexpr float k_recover_mps = 0.05f;            // recovery moves
+inline constexpr float k_recover_turn_radps = 0.4f;
+inline constexpr float k_wiggle_rad = 0.1745f;           // no escape found: turn 10 deg toward the open side and ask again
+inline constexpr uint64_t k_recover_still_us = 600000ull;  // stopped this long before asking (fresh sonar pings)
+inline constexpr uint64_t k_escape_wait_us = 2000000ull;
+inline constexpr uint8_t k_max_loc_tries = 3u;
+// Rerouting turns only where it needs to look (no blind 360): a new path that leaves more than this off the nose is
+// faced first with a slow turn, then the robot waits so the front sonars confirm the way before it drives.
+inline constexpr float k_aim_min_rad = 0.7854f;          // = the tracker's own turn-on-the-spot threshold (path_follower)
+inline constexpr uint64_t k_aim_dwell_us = 600000ull;    // 3 front pings / 2 side-front pings agree in this
+inline constexpr float k_scan_half_rad = 0.7854f;        // plans keep failing: sweep the front sonars +-45 deg toward the goal
+static_assert(k_turn_radps < tuning::map_max_turn_rate_radps, "turns would stop the mapping");
+inline constexpr float k_spin_rad = 2.0f * core::k_pi;
+inline constexpr uint64_t k_move_timeout_us = 10000000ull;
+inline constexpr uint64_t k_path_timeout_us = 40000000ull;
+inline constexpr uint64_t k_spin_timeout_us = 20000000ull;  // 7 s of profile + margin
+inline constexpr uint64_t k_plan_wait_us = 3000000ull;    // CTRL gives up on a plan after this
+
+// Trial 1 field (geometry.h): plan to the approach point, then straight through the door to the goal.
+inline constexpr float k_approach_x_m = geometry::trial1_approach_x_m;
+inline constexpr float k_goal_x_m = geometry::trial1_goal_x_m;
+inline constexpr float k_goal_y_m = geometry::trial1_goal_y_m;
+inline constexpr uint64_t k_replan_gap_us = 400000ull;    // at most one replan per this
+inline constexpr uint32_t k_plan_period_ms = 20u;
+inline constexpr uint32_t k_astar_budget = 8000u;         // expanded nodes (4950 cells)
+inline constexpr float k_escape_max_m = 0.12f;            // a start inside the margin backs out to a free cell this close
+inline constexpr float k_point_step_m = 0.025f;
+inline constexpr uint64_t k_map_send_period_us = 1000000ull;  // type 47 (completed map) from PLAN
+
+inline constexpr float k_cell_m = geometry::trial1_grid_cell_m;
+inline constexpr float k_origin_x_m = geometry::trial1_grid_origin_x_m;
+inline constexpr float k_origin_y_m = geometry::trial1_grid_origin_y_m;
+inline constexpr uint8_t k_cols = geometry::trial1_grid_cols;
+inline constexpr uint8_t k_rows = geometry::trial1_grid_rows;
+static_assert(static_cast<size_t>(k_cols) * k_rows <= tuning::max_grid_cells, "map too big");
+static_assert(k_cols <= core::k_telem_map_row_cells, "map row too wide for a record");
+// A sector is used once the pose at its newest point's time + offset exists: CTRL writes a pose every 5 ms.
+inline constexpr uint64_t k_pose_margin_us = 10000ull;
+inline constexpr uint64_t k_snapshot_period_us = 2000000ull;  // map rows to telemetry (the Bench view)
+inline constexpr uint64_t k_plan_snap_period_us = 200000ull;  // map snapshots to PLAN
+inline constexpr uint16_t k_rows_per_tick = 8u;          // map rows sent per PERCEPT tick
+inline constexpr size_t k_sector_queue = 4u;
+inline constexpr float k_no_slew_duty_per_s = 1000.0f;   // wheel_pi owns the voltage; no extra filter in the driver
+
+// Localisation: standing scan points (robot frame) kept in PSRAM, the corner fit reads them all.
+inline constexpr size_t k_loc_points = 8000u;
+inline constexpr float k_loc_max_range_m = 3.0f;
+inline constexpr size_t k_sonar_keep = 16u;               // pings per sonar kept for the START fix (median)
+
+// Ultrasonic mapping and safety.
+inline constexpr float k_sonar_map_max_turn_radps = 0.5f;
+inline constexpr float k_sonar_stop_m = 0.06f;            // confirmed F / FL / FR echo this close driving forward: recover
+inline constexpr float k_sonar_turn_guard_m = 0.035f;     // ... any front / side echo this close during a recovery turn
+inline constexpr uint8_t k_sonar_stop_streak = 2u;        // pings in a row that agree (one spike never stops the robot)
+inline constexpr float k_sonar_slow_from_m = 0.35f;       // front echo nearer than this: drive slower ...
+inline constexpr float k_sonar_slow_min = 0.35f;          // ... down to this fraction of the speed at the stop distance
+inline constexpr uint32_t k_sonar_fresh_ms = 200u;           // stop / guard decisions: newest ping only
+// Slow-down: the side-front sonars ping every 300 ms, so an echo is held until the sensor's next ping (it dropped
+// out between pings with the 200 ms window: 6 Dec run, speed jumped 0.12 <-> 0.05 every 0.3 s). The factor then moves
+// at a limited rate: down fast enough to brake, up gently.
+inline constexpr uint32_t k_sonar_hold_ms = static_cast<uint32_t>(timing::stale_sonar_us / 1000ull);
+inline constexpr float k_slow_down_per_s = 2.0f;         // 1 -> 0.35 in ~0.33 s (0.12 m/s: ~0.24 m/s^2)
+inline constexpr float k_slow_up_per_s = 0.5f;           // 0.35 -> 1 in ~1.3 s
+inline constexpr float k_sonar_stop_min_remaining_m = 0.15f;  // not at the very end (the door is open there)
+// Getting unstuck.
+inline constexpr size_t k_trail_n = 64u;                  // CTRL's own track, a point every 2 cm (backing up follows it)
+inline constexpr float k_trail_step_m = 0.02f;
+inline constexpr float k_back_max_m = 0.15f;
+inline constexpr size_t k_max_nogo = 6u;                  // no-go marks where the robot got stuck
+inline constexpr float k_nogo_ahead_m = 0.13f;            // ... this far ahead of it
+inline constexpr float k_nogo_radius_m = 0.04f;
+inline constexpr size_t k_max_trusted = 16u;              // completed cubes kept for the run
+inline constexpr uint16_t k_escape_points = 400u;
+
+// Wheel travel per encoder count.
+inline constexpr float k_m_per_count_l = core::k_pi * geometry::wheel_diameter_left_m / geometry::encoder_cpr_left;
+inline constexpr float k_m_per_count_r = core::k_pi * geometry::wheel_diameter_right_m / geometry::encoder_cpr_right;
+
+}  // namespace perabot::app

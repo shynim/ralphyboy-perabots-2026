@@ -1,8 +1,26 @@
+# Trial 1 bench (see README.md for the module map).
 idf_component_register(
   SRCS
-    "main.cpp"
+    "app_main.cpp"
+    "common/shared.cpp"
+    "common/board.cpp"
+    "ctrl/ctrl_task.cpp"
+    "ctrl/ctrl_trial1.cpp"
+    "io/sensor_io_task.cpp"
+    "io/imu_task.cpp"
+    "io/lidar_task.cpp"
+    "percept/percept_task.cpp"
+    "plan/plan_map.cpp"
+    "plan/plan_localise.cpp"
+    "plan/plan_task.cpp"
+    "telem/leds.cpp"
+    "telem/telem_task.cpp"
   INCLUDE_DIRS
-    "."
+    "common"
+  PRIV_INCLUDE_DIRS
+    "ctrl"
+    "plan"
+    "telem"
   REQUIRES
     config
     core
