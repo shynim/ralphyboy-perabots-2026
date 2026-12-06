@@ -10,15 +10,16 @@ namespace perabot::app {
 namespace {
 perception::sonar_filter s_sonar_filter;  // SENSOR_IO only
 
-// A new sonar result: through the spike filter (sensor pose from the newest pose), to PERCEPT (mapping), to CTRL
+// A new sonar result: through the spike filter (sensor pose at the ping's time), to PERCEPT (mapping), to CTRL
 // (slow-down / stop / turn guard), and into the START fix while localising (echoes <= 30 cm only: its model).
 void take_sonar(const core::sonar_sample& smp, bool collecting) {
     const uint8_t id = smp.sensor_id;
     if (id >= k_sonars) return;
     const bool echo = smp.status == core::sample_status::ok && !smp.no_echo && smp.range_m >= tuning::sonar_min_range_m &&
                       smp.range_m <= tuning::sonar_max_range_m;
+    // The pose when the ping was measured (the robot may be turning): sonar_placer needs the true sensor pose.
     core::pose p{};
-    (void)s_hist.newest(p);
+    if (!s_hist.sample_at(smp.timestamp_us, p)) (void)s_hist.newest(p);
     const auto& sp = geometry::sonar_poses[id];
     const float c = std::cos(p.angle_rad);
     const float s = std::sin(p.angle_rad);

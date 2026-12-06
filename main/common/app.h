@@ -41,6 +41,7 @@
 #include "rmt.h"
 #include "sonar.h"
 #include "sonar_fusion.h"
+#include "sonar_placer.h"
 #include "spsc_ring.h"
 #include "start_exit.h"
 #include "telem.h"
@@ -48,6 +49,7 @@
 #include "types.h"
 #include "uart.h"
 #include "udp_link.h"
+#include "wall_fix.h"
 #include "wheel_pi.h"
 
 namespace perabot::app {
@@ -143,9 +145,12 @@ extern core::spsc_ring<sonar_ping, 16> s_sonar_ring;  // SENSOR_IO -> PERCEPT (m
 // Big buffers in PSRAM (allocated once in app_main, before the tasks).
 extern core::triple_buffer<core::map_snapshot>* s_snaps;  // PERCEPT -> PLAN
 extern core::triple_buffer<plan_msg>* s_plans;            // PLAN -> CTRL
-extern float* s_loc_x;                         // PERCEPT writes while localising, PLAN reads after (robot frame)
-extern float* s_loc_y;
+extern float* s_loc_x;                         // PERCEPT writes during the start spin (guess frame); PLAN reads them
+extern float* s_loc_y;                         // after, moves them into the trial frame, PERCEPT replays them
 extern std::atomic<uint32_t> s_loc_n;
+extern float s_loc_cx;                         // PLAN -> PERCEPT: the spin centre in the trial frame (rays' origin)
+extern float s_loc_cy;
+extern std::atomic<bool> s_loc_fixed;          // PLAN -> PERCEPT: s_loc_x/y are in the trial frame, replay them
 // Sonar pings while localising (SENSOR_IO writes under s_sonar_mux, PLAN reads after): echo ranges, and pings.
 extern float s_loc_sonar_m[k_sonars][k_sonar_keep];
 extern uint8_t s_loc_sonar_echoes[k_sonars];

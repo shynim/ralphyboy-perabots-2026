@@ -9,8 +9,8 @@ namespace perabot::app {
 // The tracker turns on the spot first when its path leaves more than this off the nose (path_follower.cpp).
 inline constexpr float k_in_place_enter_rad = 0.7854f;
 inline constexpr float k_robot_free_radius_m = 0.09f;  // cube completion never grows a cube onto the robot
-// Margins by relax level: obstacle inflation (tyres need 7 cm) and the clearance a turn on the spot needs.
-inline constexpr float k_inflation_m[3] = {geometry::trial1_obstacle_inflation_m, 0.080f, 0.075f};
+// Margins by relax level: obstacle inflation (half width 72 mm; 2.5 cm cells) and the clearance a turn on the spot needs.
+inline constexpr float k_inflation_m[3] = {geometry::trial1_obstacle_inflation_m, 0.072f, 0.070f};
 inline constexpr float k_turn_need_m[3] = {geometry::max_safe_turn_in_place_radius_m, 0.095f, 0.090f};
 
 // ---- state (plan_map.cpp)
@@ -29,7 +29,7 @@ extern size_t s_n_trusted;
 extern float s_nogo_x[k_max_nogo];       // where the robot got stuck (oldest first)
 extern float s_nogo_y[k_max_nogo];
 extern size_t s_n_nogo;
-extern uint8_t s_relax;                  // plans failed in a row (0..2) -> smaller margins
+extern uint8_t s_relax;                  // margin level being tried (0..2), make_plan tries all
 extern uint8_t s_plan_relax;             // the level the current plan was made with
 extern float s_esc_x[k_escape_points];   // obstacle points for plan_escape
 extern float s_esc_y[k_escape_points];
@@ -52,7 +52,7 @@ void drop_oldest_nogo();
 planning::escape_plan find_escape(const core::map_snapshot& snap, const core::pose& pose, float max_back_m);
 
 // ---- plan_localise.cpp
-// The START fix and the way out of the corner; answers CTRL through s_loc_mbox / s_exit_mbox.
+// The START wall fix after the start spin; answers CTRL through s_loc_mbox.
 void localise(uint64_t now_us, uint32_t seq);
 
 }  // namespace perabot::app

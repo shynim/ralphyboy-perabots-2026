@@ -1,5 +1,5 @@
-// PLAN's map work: its state, cube completion (kept cubes), turn clearance, no-go marks, the escape search and the
-// plan / marks / map records for the dashboard.
+// PLAN's map work: its state, the planning map (sure cells + no-go marks, no cube completion in v2), turn clearance,
+// the escape search and the plan / marks / map records for the dashboard.
 #include <cmath>
 #include <cstring>
 
@@ -73,16 +73,12 @@ void send_marks(uint64_t now_us) {
     (void)s_ch_plan.push(now_us, core::telem_record_type::lidar_points, &rec, sizeof(rec));
 }
 
-// The map as the robot plans on it (type 47): LiDAR cells 2, cells added by cube completion or seen only by the
-// sonars 3. s_comp_p must hold the completion of `snap`.
+// The map as the robot plans on it (type 47): layer 0 = the cells (LiDAR and placed sonar points are occupied, no-go
+// marks unconfirmed), layer 2 = the no-cross area (obstacles + walls inflated by the plan's margin: the robot's
+// centre stays out of it; the dashboard draws its outline). s_comp_p must hold complete(snap).
 void send_map(uint64_t now_us, const core::map_snapshot& snap) {
     const size_t total = static_cast<size_t>(snap.cols) * snap.rows;
-    for (size_t i = 0u; i < total; ++i) {
-        const uint8_t raw = snap.grid[i];
-        const bool grown = s_comp_p->grid[i] == static_cast<uint8_t>(perception::cell_state::cell_occupied) &&
-                           raw != static_cast<uint8_t>(perception::cell_state::cell_occupied);
-        s_show_p[i] = grown ? static_cast<uint8_t>(perception::cell_state::cell_unconfirmed) : raw;
-    }
+    for (size_t i = 0u; i < total; ++i) s_show_p[i] = s_comp_p->grid[i];
     core::telem_map_grid rec{};
     for (uint16_t chunk = 0u;
          core::telem_fill_map_grid(s_show_p, snap.cols, snap.rows, snap.cell_size_m, snap.origin_x_m, snap.origin_y_m,
@@ -90,42 +86,25 @@ void send_map(uint64_t now_us, const core::map_snapshot& snap) {
          ++chunk) {
         (void)s_ch_plan.push(now_us, core::telem_record_type::map_grid, &rec, sizeof(rec));
     }
+    perception::inflate_occupancy(*s_comp_p, *s_inf_p, k_inflation_m[s_plan_relax]);
+    const uint8_t occ = static_cast<uint8_t>(perception::cell_state::cell_occupied);
+    const uint8_t unc = static_cast<uint8_t>(perception::cell_state::cell_unconfirmed);
+    for (size_t i = 0u; i < total; ++i) s_show_p[i] = (s_inf_p->grid[i] == occ || s_inf_p->grid[i] == unc) ? 1u : 0u;
+    for (uint16_t chunk = 0u;
+         core::telem_fill_map_grid(s_show_p, snap.cols, snap.rows, snap.cell_size_m, snap.origin_x_m, snap.origin_y_m,
+                                   1u, static_cast<uint16_t>(snap.seq), chunk, rec, 2u);
+         ++chunk) {
+        (void)s_ch_plan.push(now_us, core::telem_record_type::map_grid, &rec, sizeof(rec));
+    }
 }
 
-bool boxes_overlap(const perception::cube_box& a, const perception::cube_box& b) {
-    return a.c0 <= b.c1 && b.c0 <= a.c1 && a.r0 <= b.r1 && b.r0 <= a.r1;
-}
-
-// Completes the snapshot's cubes (straight face seen only), keeps every new box for the rest of the run and stamps
-// all kept boxes in again (a later view may lose a face; a kept cube never goes away).
+// Trial 1 v2: no cube completion (only cells the sensors are sure of); the no-go marks are stamped in. Also the copy
+// without the walls' border band for turn checks (the walls themselves are checked exactly in turn_clearance_m).
 void complete(const core::map_snapshot& snap, const core::pose& robot) {
-    const perception::cube_complete_view view{robot.x_m, robot.y_m, k_robot_free_radius_m};
-    perception::cube_box fresh[k_max_trusted];
-    perception::cube_complete_opts opts{};
-    opts.require_face = true;
-    opts.boxes = fresh;
-    opts.max_boxes = static_cast<uint16_t>(k_max_trusted);
-    const perception::cube_complete_stats st =
-        perception::complete_cubes(snap, *s_comp_p, geometry::trial1_cube_size_m, &view, &opts);
-    for (uint16_t i = 0u; i < st.boxes; ++i) {
-        bool known = false;
-        for (size_t k = 0u; k < s_n_trusted && !known; ++k) known = boxes_overlap(fresh[i], s_trusted[k]);
-        if (!known && s_n_trusted < k_max_trusted) s_trusted[s_n_trusted++] = fresh[i];
-    }
-    for (size_t k = 0u; k < s_n_trusted; ++k) {
-        const perception::cube_box& b = s_trusted[k];
-        for (int r = b.r0; r <= b.r1; ++r) {
-            for (int c = b.c0; c <= b.c1; ++c) {
-                if (c >= 0 && r >= 0 && c < s_comp_p->cols && r < s_comp_p->rows) {
-                    s_comp_p->grid[static_cast<size_t>(r) * s_comp_p->cols + c] =
-                        static_cast<uint8_t>(perception::cell_state::cell_occupied);
-                }
-            }
-        }
-    }
-    // Cubes only: the walls' cells reach up to a cell inside the true wall line, so turns are checked against
-    // the walls themselves (turn_clearance_m) and against this map without its two-cell border band.
-    *s_cubes_p = *s_comp_p;
+    (void)robot;
+    *s_comp_p = snap;
+    stamp_nogo(*s_comp_p);
+    *s_cubes_p = snap;
     for (int r = 0; r < s_cubes_p->rows; ++r) {
         for (int c = 0; c < s_cubes_p->cols; ++c) {
             if (c < 2 || r < 2 || c >= s_cubes_p->cols - 2 || r >= s_cubes_p->rows - 2) {
@@ -197,7 +176,8 @@ planning::escape_plan find_escape(const core::map_snapshot& snap, const core::po
         const float sy = pose.y_m + s * sp.x_m + c * sp.y_m;
         const float r = static_cast<float>(mm) * 0.001f;
         for (int k = -2; k <= 2 && n < k_escape_points; ++k) {
-            const float a = pose.angle_rad + sp.yaw_rad + 0.5f * static_cast<float>(k) * tuning::sonar_half_beam_rad;
+            // The echo's face can be anywhere in the hearing cone (calibration B: +-42 deg).
+            const float a = pose.angle_rad + sp.yaw_rad + 0.5f * static_cast<float>(k) * tuning::sonar_hear_half_rad;
             s_esc_x[n] = sx + r * std::cos(a);
             s_esc_y[n] = sy + r * std::sin(a);
             ++n;

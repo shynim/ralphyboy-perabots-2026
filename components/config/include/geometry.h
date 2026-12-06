@@ -111,6 +111,10 @@ inline constexpr float colour_sensor_y_m = 0.0f;
 inline constexpr float trial1_field_width_m = 1.22f;     // x: left wall 0 .. Section 1 / 2 wall 1.22
 inline constexpr float trial1_field_length_m = 2.44f;    // y: bottom wall 0 .. top wall 2.44
 inline constexpr float trial1_start_square_m = 0.25f;    // START: 25 x 25 cm in the corner (0, 0)
+// Trial 1 v2: the robot is placed roughly centred in START facing +y (along the field). Pose until the wall fix.
+inline constexpr float trial1_start_guess_x_m = 0.125f;
+inline constexpr float trial1_start_guess_y_m = 0.125f;
+inline constexpr float trial1_start_guess_angle_rad = 1.5707963f;
 // The way out: a 25 cm door in the x = 1.22 wall onto the maze entry marker (approx: door y 2.095 .. 2.345, entry
 // zone x 1.226 .. 1.324). The planner aims short of the wall, the robot turns to +x there and drives through.
 inline constexpr float trial1_door_y0_m = 2.095f;
@@ -130,7 +134,8 @@ inline constexpr uint8_t trial1_grid_rows = 99u;
 inline constexpr float footprint_front_m = 0.090f;
 inline constexpr float footprint_rear_m = 0.105f;
 inline constexpr float footprint_half_width_m = 0.072f;
-inline constexpr float trial1_obstacle_inflation_m = 0.090f;
+// 2.5 cm cells: 0.075 = 3 cells (0.08 / 0.09 give the same cells as each other). Half width 72 mm: ~3 mm spare.
+inline constexpr float trial1_obstacle_inflation_m = 0.075f;
 inline constexpr float trial1_cube_size_m = 0.100f;  // rulebook: fixed 10 cm cubes (perception::complete_cubes)
 
 inline constexpr uint8_t maze_cols = 4u;

@@ -61,7 +61,13 @@ inline constexpr float k_calib_spin_radps = 0.30f;           // slow: a ping eve
 inline constexpr float k_calib_spin_turns = 2.0f;            // two turns: the pings of the second fall between the first's
 inline constexpr float k_calib_spin_accel_radps2 = 1.0f;
 inline constexpr uint64_t k_calib_spin_timeout_us = 60000000ull;  // ~42 s expected: stuck wheels -> stop
-inline constexpr uint64_t k_localise_us = 3000000ull;    // standing scan + sonar pings for the START fix
+// Trial 1 v2 start: out of START on an arc (no turn on the spot near the walls: the open gripper sweeps 12.7 cm),
+// then one slow spin about 31 cm / 46 cm from the start walls, where each black wall is seen face-on within 0.5 m.
+inline constexpr float k_exit_straight_m = 0.06f;
+inline constexpr float k_exit_arc_r_m = 0.30f;           // right turn radius: the rear-left corner keeps >= 3.5 cm
+inline constexpr float k_exit_arc_rad = 1.0472f;         // 60 deg
+inline constexpr float k_exit_tail_m = 0.04f;
+inline constexpr float k_exit_step_m = 0.02f;            // path point spacing
 inline constexpr uint64_t k_locate_wait_us = 5000000ull; // PLAN's answer (fits take < 1 s)
 inline constexpr uint64_t k_map_still_us = 1000000ull;   // mapping still before the first move
 inline constexpr uint64_t k_look_wait_us = 2000000ull;
@@ -76,7 +82,7 @@ inline constexpr float k_recover_turn_radps = 0.4f;
 inline constexpr float k_wiggle_rad = 0.1745f;           // no escape found: turn 10 deg toward the open side and ask again
 inline constexpr uint64_t k_recover_still_us = 600000ull;  // stopped this long before asking (fresh sonar pings)
 inline constexpr uint64_t k_escape_wait_us = 2000000ull;
-inline constexpr uint8_t k_max_loc_tries = 3u;
+inline constexpr uint8_t k_max_loc_tries = 2u;           // start spins for the wall fix, then go on from the guess
 // Rerouting turns only where it needs to look (no blind 360): a new path that leaves more than this off the nose is
 // faced first with a slow turn, then the robot waits so the front sonars confirm the way before it drives.
 inline constexpr float k_aim_min_rad = 0.7854f;          // = the tracker's own turn-on-the-spot threshold (path_follower)
@@ -96,6 +102,7 @@ inline constexpr float k_goal_y_m = geometry::trial1_goal_y_m;
 inline constexpr uint64_t k_replan_gap_us = 400000ull;    // at most one replan per this
 inline constexpr uint32_t k_plan_period_ms = 20u;
 inline constexpr uint32_t k_astar_budget = 8000u;         // expanded nodes (4950 cells)
+inline constexpr float k_unknown_penalty = 0.05f;          // A*: unknown cells cost 5 % more than free (explore)
 inline constexpr float k_escape_max_m = 0.12f;            // a start inside the margin backs out to a free cell this close
 inline constexpr float k_point_step_m = 0.025f;
 inline constexpr uint64_t k_map_send_period_us = 1000000ull;  // type 47 (completed map) from PLAN
@@ -120,9 +127,19 @@ inline constexpr size_t k_loc_points = 8000u;
 inline constexpr float k_loc_max_range_m = 3.0f;
 inline constexpr size_t k_sonar_keep = 16u;               // pings per sonar kept for the START fix (median)
 
+// Trial 1 v2 mapping (PERCEPT).
+inline constexpr float k_far_show_m = 2.5f;               // LiDAR points beyond the mapped range: shown up to this
+inline constexpr int16_t k_sonar_place_weight = 3;        // a placed sonar point (2 placements = occupied, like LiDAR)
 // Ultrasonic mapping and safety.
 inline constexpr float k_sonar_map_max_turn_radps = 0.5f;
-inline constexpr float k_sonar_stop_m = 0.06f;            // confirmed F / FL / FR echo this close driving forward: recover
+// Trial 1 v2 probe: a confirmed F / FL / FR echo this close (sensor to face) while driving: stop and turn +-50 deg
+// so sonar_placer can place it (it maps an echo only from a turn), then replan. The same spot twice: a no-go mark.
+// Below the path's 7.5 cm margin (run 6 Dec 23:05: at 12 cm a path skirting a mapped box probed it again and
+// again): F hears a face ahead; FL / FR (angled) hear the corners of boxes beside the path at ~7 cm, so less.
+inline constexpr float k_probe_m_by[3] = {0.08f, 0.06f, 0.06f};  // F, FL, FR
+inline constexpr float k_exit_stop_m = 0.12f;              // leaving START: an echo this close -> fix spin there
+inline constexpr float k_probe_half_rad = 0.8727f;        // 50 deg: covers a face's whole +-42 deg hearing window
+inline constexpr float k_probe_same_spot_m = 0.08f;
 inline constexpr float k_sonar_turn_guard_m = 0.035f;     // ... any front / side echo this close during a recovery turn
 inline constexpr uint8_t k_sonar_stop_streak = 2u;        // pings in a row that agree (one spike never stops the robot)
 inline constexpr float k_sonar_slow_from_m = 0.35f;       // front echo nearer than this: drive slower ...

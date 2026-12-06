@@ -169,12 +169,7 @@ void ctrl_loop::after_escape(uint64_t now_us, const core::pose& p) noexcept {
     if (plan_fails_ >= 3u) {
         look_spin(now_us, p, "recover: plans keep failing, full look-around");
     } else if (plan_fails_ == 2u) {
-        const float b = std::atan2(k_goal_y_m - p.y_m, k_approach_x_m - p.x_m);
-        s_prim.start_turn_to(p, b - k_scan_half_rad, k_recover_turn_radps, now_us, k_move_timeout_us);
-        fresh_wheels();
-        note_sonar_start(now_us);
-        scan_leg_ = 0u;
-        enter(bench_phase::scan, now_us);
+        start_scan(now_us, p, std::atan2(k_goal_y_m - p.y_m, k_approach_x_m - p.x_m), k_scan_half_rad);
         (void)s_ch_ctrl.push_text(now_us, "scan: front sonars across the goal side, +-45 deg");
     } else {
         (void)s_ch_ctrl.push_text(now_us, "recover: clear, replanning");
@@ -182,10 +177,66 @@ void ctrl_loop::after_escape(uint64_t now_us, const core::pose& p) noexcept {
     }
 }
 
-void ctrl_loop::start_localise(uint64_t now_us) noexcept {
-    s_loc_last_try.store(loc_tries_ + 1u >= k_max_loc_tries);
+// The arc out of START from the guess pose (robot frame: straight, right arc, tail), as a path to follow.
+void ctrl_loop::start_exit(uint64_t now_us) noexcept {
+    const core::pose& p = t_.pose;
+    const float c = std::cos(p.angle_rad);
+    const float s = std::sin(p.angle_rad);
+    size_t n = 0u;
+    auto put = [&](float f, float l) {  // forward / left of the start pose -> trial frame
+        if (n < tuning::max_path_points) {
+            s_path_x[n] = p.x_m + c * f - s * l;
+            s_path_y[n] = p.y_m + s * f + c * l;
+            ++n;
+        }
+    };
+    for (float f = 0.0f; f < k_exit_straight_m; f += k_exit_step_m) put(f, 0.0f);
+    const float arc_m = k_exit_arc_r_m * k_exit_arc_rad;
+    for (float d = 0.0f; d < arc_m; d += k_exit_step_m) {
+        const float phi = d / k_exit_arc_r_m;
+        put(k_exit_straight_m + k_exit_arc_r_m * std::sin(phi), -k_exit_arc_r_m * (1.0f - std::cos(phi)));
+    }
+    const float ef = k_exit_straight_m + k_exit_arc_r_m * std::sin(k_exit_arc_rad);
+    const float el = -k_exit_arc_r_m * (1.0f - std::cos(k_exit_arc_rad));
+    for (float d = 0.0f; d <= k_exit_tail_m + 1e-4f; d += k_exit_step_m) {
+        put(ef + d * std::cos(k_exit_arc_rad), el - d * std::sin(k_exit_arc_rad));
+    }
+    path_n_ = n;
+    s_prim.start_follow_path(s_path_x, s_path_y, path_n_, k_exit_mps, now_us, k_path_timeout_us);
+    fresh_wheels();
+    enter(bench_phase::exit, now_us);
+    (void)s_ch_ctrl.push_text(now_us, "exit: arc out of START");
+}
+
+// One slow turn; PERCEPT keeps the LiDAR points (guess frame) for PLAN's wall fix.
+void ctrl_loop::start_fix_spin(uint64_t now_us, const char* what) noexcept {
     s_collect.store(true);
-    enter(bench_phase::localise, now_us);
+    look_spin(now_us, t_.pose, what);
+}
+
+void ctrl_loop::start_probe(uint64_t now_us, const core::pose& p, const char* why) noexcept {
+    s_driving.store(false);
+    ++probes_;
+    if (std::hypot(p.x_m - probe_x_, p.y_m - probe_y_) < k_probe_same_spot_m) {
+        // Probed here before and still blocked: the obstacle could not be placed. Mark the spot ahead.
+        nogo_msg m{++nogo_seq_, p.x_m + k_nogo_ahead_m * std::cos(p.angle_rad),
+                   p.y_m + k_nogo_ahead_m * std::sin(p.angle_rad)};
+        s_nogo_mbox.write(m);
+        (void)s_ch_ctrl.push_text(now_us, "probe: same spot again, no-go mark");
+    }
+    probe_x_ = p.x_m;
+    probe_y_ = p.y_m;
+    start_scan(now_us, p, p.angle_rad, k_probe_half_rad);
+    (void)s_ch_ctrl.push_text(now_us, why);
+}
+
+void ctrl_loop::start_scan(uint64_t now_us, const core::pose& p, float centre_rad, float half_rad) noexcept {
+    scan_half_rad_ = half_rad;
+    scan_leg_ = 0u;
+    s_prim.start_turn_to(p, centre_rad - half_rad, k_recover_turn_radps, now_us, k_move_timeout_us);
+    fresh_wheels();
+    note_sonar_start(now_us);
+    enter(bench_phase::scan, now_us);
 }
 
 size_t ctrl_loop::take_path(const plan_msg& pm) noexcept {
@@ -275,13 +326,23 @@ void ctrl_loop::task_select(bool tapped, bool held, bool spinning_up) noexcept {
 void ctrl_loop::start_run() noexcept {
     const uint64_t now_us = t_.now_us;
     spinup_since_us_ = 0ull;
-    // Not localised yet: the estimator's own frame (the robot at the touch) until the START fix.
-    s_est.init(core::pose{}, geometry::wheel_track_m, -imu_.yaw_rad, 0.0f);
+    // Not fixed yet: the guess (centred in START, facing +y) until the wall fix after the start spin. Mapping runs
+    // from now on in the guess frame (dashboard; the spin's points); the fix starts a new map in the trial frame.
+    core::pose g{};
+    g.x_m = geometry::trial1_start_guess_x_m;
+    g.y_m = geometry::trial1_start_guess_y_m;
+    g.angle_rad = geometry::trial1_start_guess_angle_rad;
+    s_est.init(g, geometry::wheel_track_m, g.angle_rad - imu_.yaw_rad, 0.0f);
     s_hist.clear();
     s_driving.store(false);
-    s_mapping.store(false);
+    s_collect.store(false);
+    s_map_epoch.fetch_add(1u);
+    s_mapping.store(true);
     localised_ = false;
-    prev_yaw_rad_ = 0.0f;
+    prev_yaw_rad_ = g.angle_rad;
+    probes_ = 0u;
+    probe_x_ = 1e3f;
+    probe_y_ = 1e3f;
     recoveries_ = 0u;
     replans_ = 0u;
     loc_tries_ = 0u;
@@ -303,51 +364,39 @@ void ctrl_loop::run_phases() noexcept {
     const uint64_t in_phase_us = t_.in_phase_us;
     const core::pose& pose = t_.pose;
     if (ph_ == bench_phase::rest && in_phase_us >= k_first_rest_us) {
-        start_localise(now_us);
-        (void)s_ch_ctrl.push_text(now_us, "localise: 3 s still, LiDAR + sonars");
-    } else if (ph_ == bench_phase::localise && in_phase_us >= k_localise_us) {
-        s_collect.store(false);
-        s_loc_request.fetch_add(1u);
-        enter(bench_phase::locating, now_us);
+        start_exit(now_us);
     } else if (ph_ == bench_phase::locating) {
         loc_result lr{};
-        exit_msg em{};
         const uint32_t want = s_loc_request.load();
-        if (s_loc_mbox.read(lr) && lr.seq == want && s_exit_mbox.read(em) && em.seq == want) {
+        const bool answered = s_loc_mbox.read(lr) && lr.seq == want;
+        if (answered && lr.ok) {
+            // The trial frame from now on: heading offset = fixed heading - IMU yaw now; a new map (PERCEPT replays
+            // the spin's points, moved by PLAN).
+            core::pose p{};
+            p.x_m = lr.x_m;
+            p.y_m = lr.y_m;
+            p.angle_rad = lr.angle_rad;
+            s_est.init(p, geometry::wheel_track_m, lr.angle_rad - imu_.yaw_rad, 0.0f);
+            s_hist.clear();
+            prev_yaw_rad_ = lr.angle_rad;
+            localised_ = true;
+            by_sonar_ = false;
+            s_map_epoch.fetch_add(1u);
+            enter(bench_phase::map, now_us);
+        } else if (answered || in_phase_us >= k_locate_wait_us) {
             ++loc_tries_;
-            if (!lr.ok && loc_tries_ < k_max_loc_tries) {
-                start_localise(now_us);
-                (void)s_ch_ctrl.push_text(now_us, "not localised: 3 s more, trying again");
-            } else if (!lr.ok) {
-                halt(now_us, "no LiDAR points at all: check the LiDAR");
+            if (loc_tries_ < k_max_loc_tries) {
+                start_fix_spin(now_us, "no fix: spinning again");
             } else {
-                // The trial frame from now on: heading offset = fixed heading - IMU yaw now.
-                core::pose p{};
-                p.x_m = lr.x_m;
-                p.y_m = lr.y_m;
-                p.angle_rad = lr.angle_rad;
-                s_est.init(p, geometry::wheel_track_m, lr.angle_rad - imu_.yaw_rad, 0.0f);
-                s_hist.clear();
-                prev_yaw_rad_ = lr.angle_rad;
+                // Never just stand there: go on dead-reckoned from the guess (the map stays in that frame).
                 localised_ = true;
-                by_sonar_ = lr.by_sonar;
-                way_ = em.way;
-                s_map_epoch.fetch_add(1u);
-                s_mapping.store(true);
+                by_sonar_ = true;
+                (void)s_ch_ctrl.push_text(now_us, "NO FIX: going on from the guess");
                 enter(bench_phase::map, now_us);
             }
-        } else if (in_phase_us >= k_locate_wait_us) {
-            start_localise(now_us);
-            (void)s_ch_ctrl.push_text(now_us, "no START answer within 5 s: trying again");
         }
     } else if (ph_ == bench_phase::map && in_phase_us >= k_map_still_us) {
-        if (way_.ok) {
-            exit_leg_ = 0u;
-            enter(bench_phase::exit, now_us);
-            t_.step_done = true;  // start the first leg in next_step
-        } else {
-            recover(now_us, pose, "no way out of the corner found", false);
-        }
+        ask_plan(now_us, 0ull);
     } else if (ph_ == bench_phase::recover && rec_step_ == 0u && in_phase_us >= k_recover_still_us) {
         rec_back_m_ = trail_back_m(pose);
         s_escape_back_mm.store(static_cast<uint32_t>(std::lround(rec_back_m_ * 1000.0f)));
@@ -397,18 +446,6 @@ void ctrl_loop::run_phases() noexcept {
         } else if (now_us - rec_ask_us_ >= k_escape_wait_us) {
             rec_step_ = 0u;
             enter(bench_phase::recover, now_us);
-        }
-    } else if (ph_ == bench_phase::look) {
-        const uint32_t ans = s_look_answer.load();
-        if ((ans >> 1) == look_req_) {
-            if ((ans & 1u) != 0u) {
-                look_spin(now_us, pose, "spin: 360 deg look-around");
-            } else {
-                (void)s_ch_ctrl.push_text(now_us, "look-around skipped: cube too near");
-                ask_plan(now_us, 0ull);
-            }
-        } else if (in_phase_us >= k_look_wait_us) {
-            ask_plan(now_us, 0ull);
         }
     }
 }
@@ -466,8 +503,10 @@ void ctrl_loop::next_step() noexcept {
     const uint64_t now_us = t_.now_us;
     const core::pose& pose = t_.pose;
     const bench_phase ph = ph_;
-    const bool finished = (t_.moving_phase && !t_.running && ph != bench_phase::halted && ph != bench_phase::plan &&
-                           !(ph == bench_phase::recover && rec_step_ != 2u) &&
+    // A phase entered this tick (a probe / fix spin started from sonar_watch) has not finished a move yet.
+    const bool entered_now = phase_start_us_ == now_us;
+    const bool finished = (t_.moving_phase && !t_.running && !entered_now && ph != bench_phase::halted &&
+                           ph != bench_phase::plan && !(ph == bench_phase::recover && rec_step_ != 2u) &&
                            !(ph == bench_phase::aim && aim_leg_ != 0u)) ||
                           t_.step_done;
     if (finished) {
@@ -503,39 +542,24 @@ void ctrl_loop::next_step() noexcept {
                 recover(now_us, pose, "asking again", false);
             }
         } else if (ph == bench_phase::exit) {
-            bool started = false;
-            while (!started && exit_leg_ < 3u) {
-                const uint8_t leg = exit_leg_++;
-                if (leg == 0u && std::fabs(way_.first_m) > 1e-3f) {
-                    s_prim.start_drive_distance(pose, way_.first_m, k_exit_mps, now_us, k_move_timeout_us);
-                    started = true;
-                } else if (leg == 1u && std::fabs(way_.turn_rad) > 1e-3f) {
-                    s_prim.start_turn_by(pose, way_.turn_rad, k_turn_radps, now_us, k_move_timeout_us);
-                    started = true;
-                } else if (leg == 2u && std::fabs(way_.second_m) > 1e-3f) {
-                    s_prim.start_drive_distance(pose, way_.second_m, k_exit_mps, now_us, k_move_timeout_us);
-                    started = true;
-                }
-            }
-            if (started) {
-                fresh_wheels();
-                enter(bench_phase::exit, now_us);
-            } else {
-                look_req_ = s_look_request.fetch_add(1u) + 1u;
-                enter(bench_phase::look, now_us);
-            }
+            start_fix_spin(now_us, "start spin: the walls for the fix");
         } else if (ph == bench_phase::aim) {  // facing the path: let the sonars look before driving
             aim_leg_ = 1u;
             enter(bench_phase::aim, now_us);
         } else if (ph == bench_phase::scan && scan_leg_ == 0u) {
             scan_leg_ = 1u;
-            s_prim.start_turn_by(pose, 2.0f * k_scan_half_rad, k_recover_turn_radps, now_us, k_move_timeout_us);
+            s_prim.start_turn_by(pose, 2.0f * scan_half_rad_, k_recover_turn_radps, now_us, k_move_timeout_us);
             fresh_wheels();
             note_sonar_start(now_us);
             enter(bench_phase::scan, now_us);
         } else if (ph == bench_phase::scan) {
             (void)s_ch_ctrl.push_text(now_us, "scan done, planning");
             ask_plan(now_us, 0ull);
+        } else if (ph == bench_phase::spin && !localised_) {  // the start spin: PLAN fits the walls
+            s_collect.store(false);
+            s_loc_request.fetch_add(1u);
+            enter(bench_phase::locating, now_us);
+            (void)s_ch_ctrl.push_text(now_us, "start spin done: wall fix");
         } else if (ph == bench_phase::spin) {
             fmt_tenths(a, sizeof(a), static_cast<int32_t>(std::lround(turned_rad_ * core::k_rad_to_deg * 10.0f)));
             std::snprintf(line, sizeof(line), "spin %s deg, planning", a);
@@ -571,7 +595,7 @@ void ctrl_loop::next_step() noexcept {
         motors_on(false);
         enter(bench_phase::done, now_us);
         char line[64];
-        std::snprintf(line, sizeof(line), "DONE (start by %s): hold button 2 to run again", by_sonar_ ? "sonar" : "lidar");
+        std::snprintf(line, sizeof(line), "DONE (start %s): hold btn 2 to rerun", by_sonar_ ? "guess" : "fixed");
         (void)s_ch_ctrl.push_text(now_us, line);
     }
 }

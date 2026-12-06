@@ -53,10 +53,10 @@ inline bool is_blocked(const core::map_snapshot& grid, int c, int r) {
     return grid.grid[idx] == static_cast<uint8_t>(grid_cell_code::occupied) || grid.grid[idx] == 3u;
 }
 
-inline float step_cost(const core::map_snapshot& grid, int c, int r, float move_dist) {
+inline float step_cost(const core::map_snapshot& grid, int c, int r, float move_dist, float penalty) {
     const size_t idx = static_cast<size_t>(r) * static_cast<size_t>(grid.cols) + static_cast<size_t>(c);
     const uint8_t state = grid.grid[idx];
-    const float unknown_penalty = (state == static_cast<uint8_t>(grid_cell_code::unknown)) ? 0.5f : 0.0f;
+    const float unknown_penalty = (state == static_cast<uint8_t>(grid_cell_code::unknown)) ? penalty : 0.0f;
     return move_dist * (1.0f + unknown_penalty);
 }
 
@@ -75,7 +75,8 @@ astar_result plan_astar_bounded(const core::map_snapshot& inflated_grid,
                               float start_y_m,
                               float goal_x_m,
                               float goal_y_m,
-                              uint32_t max_expanded_nodes) {
+                              uint32_t max_expanded_nodes,
+                              float unknown_penalty) {
     astar_result result{};
     result.found = false;
     result.exhausted_budget = false;
@@ -188,7 +189,7 @@ astar_result plan_astar_bounded(const core::map_snapshot& inflated_grid,
                 continue;
             }
 
-            const float tentative_g = cur_g + step_cost(inflated_grid, nc, nr, d_cost[dir]);
+            const float tentative_g = cur_g + step_cost(inflated_grid, nc, nr, d_cost[dir], unknown_penalty);
             if (tentative_g < g_score[n_idx]) {
                 g_score[n_idx] = tentative_g;
                 came_from[n_idx] = static_cast<int16_t>(best_idx);

@@ -1,5 +1,5 @@
-// PLAN task (core 0, 20 ms; the arch's MISSION slot): localisation, the look check, escapes for CTRL's recovery,
-// plans (complete -> no-go -> inflate -> A* -> smooth) and replans when the path is blocked, map records.
+// PLAN task (core 0, 20 ms; the arch's MISSION slot): the start wall fix, the look check, escapes for CTRL's
+// recovery, plans (sure cells + no-go -> inflate -> A* -> smooth) and replans when the path is blocked, map records.
 #include <cinttypes>
 #include <cmath>
 
@@ -16,8 +16,7 @@ bool make_plan_once(const core::map_snapshot& snap, const core::pose& from, char
     core::map_snapshot& s_inf = *s_inf_p;
     plan_msg& s_plan = *s_plan_p;
     worst_turn_m = 1.0f;
-    complete(snap, from);
-    stamp_nogo(s_comp);
+    complete(snap, from);  // + no-go marks
     perception::inflate_occupancy(s_comp, s_inf, k_inflation_m[s_relax]);
     float sx = 0.0f;
     float sy = 0.0f;
@@ -25,7 +24,8 @@ bool make_plan_once(const core::map_snapshot& snap, const core::pose& from, char
         std::snprintf(why, why_n, "boxed in");
         return false;
     }
-    s_astar = planning::plan_astar_bounded(s_inf, sx, sy, k_approach_x_m, k_goal_y_m, k_astar_budget);
+    // Unknown costs almost like free: black faces and empty beams leave gaps, the robot goes there to look.
+    s_astar = planning::plan_astar_bounded(s_inf, sx, sy, k_approach_x_m, k_goal_y_m, k_astar_budget, k_unknown_penalty);
     if (!s_astar.found) {
         std::snprintf(why, why_n, "%s", s_astar.exhausted_budget ? "A* budget" : "no path");
         return false;
@@ -60,27 +60,36 @@ bool make_plan_once(const core::map_snapshot& snap, const core::pose& from, char
     // Turns on the spot sweep max_safe_turn_in_place_radius_m: at the start if the path leaves well off the nose,
     // at every sharp corner (the tracker stops there) and at the approach point (the turn to the door).
     const float h0 = std::atan2(s_plan.y_m[1] - s_plan.y_m[0], s_plan.x_m[1] - s_plan.x_m[0]);
-    if (std::fabs(core::wrap_angle_rad(h0 - from.angle_rad)) > k_in_place_enter_rad) {
-        worst_turn_m = std::fmin(worst_turn_m, turn_clearance_m(from.x_m, from.y_m));
-    }
+    float worst_x = 0.0f;
+    float worst_y = 0.0f;
+    auto check_turn = [&](float x, float y) {
+        const float d = turn_clearance_m(x, y);
+        if (d < worst_turn_m) {
+            worst_turn_m = d;
+            worst_x = x;
+            worst_y = y;
+        }
+    };
+    if (std::fabs(core::wrap_angle_rad(h0 - from.angle_rad)) > k_in_place_enter_rad) check_turn(from.x_m, from.y_m);
     for (uint16_t i = 1u; i + 1u < s_plan.n; ++i) {
         const float h1 = std::atan2(s_plan.y_m[i] - s_plan.y_m[i - 1u], s_plan.x_m[i] - s_plan.x_m[i - 1u]);
         const float h2 = std::atan2(s_plan.y_m[i + 1u] - s_plan.y_m[i], s_plan.x_m[i + 1u] - s_plan.x_m[i]);
         if (std::fabs(core::wrap_angle_rad(h2 - h1)) > tuning::path_sharp_corner_rad) {
-            worst_turn_m = std::fmin(worst_turn_m, turn_clearance_m(s_plan.x_m[i], s_plan.y_m[i]));
+            check_turn(s_plan.x_m[i], s_plan.y_m[i]);
         }
     }
     // The approach point: the turn to face the door.
-    worst_turn_m = std::fmin(worst_turn_m, turn_clearance_m(k_approach_x_m, k_goal_y_m));
+    check_turn(k_approach_x_m, k_goal_y_m);
     if (worst_turn_m < k_turn_need_m[s_relax]) {
-        std::snprintf(why, why_n, "turn %d mm from a cube", static_cast<int>(std::lround(worst_turn_m * 1000.0f)));
+        std::snprintf(why, why_n, "turn %d mm clear at %d,%d", static_cast<int>(std::lround(worst_turn_m * 1000.0f)),
+                      static_cast<int>(std::lround(worst_x * 1000.0f)), static_cast<int>(std::lround(worst_y * 1000.0f)));
         return false;
     }
     return true;
 }
 
-// make_plan_once; with no path, the no-go marks are dropped oldest first (a way there beats no way) and it tries
-// again. Still nothing: the next plan uses smaller margins (s_relax, up to 2); a plan found resets them.
+// make_plan_once at the normal margins, then at once with the smaller ones (s_relax 1, 2: margin and turn room);
+// still no path: the no-go marks are dropped oldest first (a way there beats no way). A plan found resets s_relax.
 bool make_plan(const core::map_snapshot& snap, const core::pose& from, char* why, size_t why_n, float& worst_turn_m) {
     for (;;) {
         if (make_plan_once(snap, from, why, why_n, worst_turn_m)) {
@@ -88,11 +97,15 @@ bool make_plan(const core::map_snapshot& snap, const core::pose& from, char* why
             s_relax = 0u;
             return true;
         }
+        if (s_relax < 2u) {
+            ++s_relax;
+            continue;
+        }
         if (s_n_nogo == 0u) break;
         drop_oldest_nogo();
         (void)s_ch_plan.push_text(s_clock.now_us(), "no path: dropped a no-go mark");
     }
-    if (s_relax < 2u) ++s_relax;
+    s_relax = 0u;
     return false;
 }
 }  // namespace

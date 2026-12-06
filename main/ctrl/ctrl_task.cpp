@@ -139,8 +139,8 @@ void ctrl_loop::step_primitive() noexcept {
     if (ph == bench_phase::calib) calib_drive();
 }
 
-// Ultrasonics while moving: slow down near echoes (drive), stop -> recover on a confirmed one right ahead; guards on
-// recovery / aim / scan moves. Sets the rate-limited slow factor.
+// Ultrasonics while moving: slow down near echoes (drive), a confirmed one right ahead -> probe (turn +-50 deg so it
+// can be placed); guards on recovery / aim / scan moves. Sets the rate-limited slow factor.
 void ctrl_loop::sonar_watch() noexcept {
     const uint64_t now_us = t_.now_us;
     const uint32_t now_ms = t_.now_ms;
@@ -153,20 +153,30 @@ void ctrl_loop::sonar_watch() noexcept {
             if (std::isfinite(d)) ahead = std::fmin(ahead, d);
         }
         if (ahead < k_sonar_slow_from_m) {
-            const float f = (ahead - k_sonar_stop_m) / (k_sonar_slow_from_m - k_sonar_stop_m);
+            const float f = (ahead - k_probe_m_by[0]) / (k_sonar_slow_from_m - k_probe_m_by[0]);
             want_slow = std::fmin(1.0f, std::fmax(k_sonar_slow_min, k_sonar_slow_min + (1.0f - k_sonar_slow_min) * f));
         }
         if (s_prim.path_track().remaining_m > k_sonar_stop_min_remaining_m) {
             for (uint8_t id = 0u; id < 3u; ++id) {
                 const float d = sonar_m(id, now_ms, k_sonar_stop_streak);
-                if (!(d < k_sonar_stop_m)) continue;
+                if (!(d < k_probe_m_by[id])) continue;
                 char line[48];
-                std::snprintf(line, sizeof(line), "sonar %s %d mm ahead", k_sonar_names[id],
+                std::snprintf(line, sizeof(line), "probe: sonar %s %d mm", k_sonar_names[id],
                               static_cast<int>(std::lround(d * 1000.0f)));
                 t_.running = false;
-                recover(now_us, pose, line, true);
+                start_probe(now_us, pose, line);
                 break;
             }
+        }
+    }
+    // Leaving START: something right ahead -> do the fix spin here (a spin is clear of a face 12 cm ahead of F).
+    if (ph_ == bench_phase::exit && t_.running) {
+        for (uint8_t id = 0u; id < 3u; ++id) {
+            const float d = sonar_m(id, now_ms, k_sonar_stop_streak);
+            if (!(d < k_exit_stop_m)) continue;
+            t_.running = false;
+            start_fix_spin(now_us, "exit stopped short (sonar): fix spin here");
+            break;
         }
     }
     // Recovery legs: stop if a sonar on the moving side gets closer than the guard (the rear has none: backing

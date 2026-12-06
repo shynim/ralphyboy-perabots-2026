@@ -133,7 +133,14 @@ inline constexpr int16_t map_evidence_min = -10;
 // 6b-4 (5 Dec): the scan plane (7.8 cm) is ~2 cm under the 10 cm cube tops and slightly tilted: past ~0.6 m beams
 // pass over black cubes and the wall echo behind cleared a mapped cube away. Trust close range only: hits within
 // 0.6 m (black cubes echoed to 0.60-0.63 m), further returns clear only up to 0.6 m. Was 1.5.
-inline constexpr float map_max_range_m = 0.6f;           // further returns only clear, up to this
+// Trial 1 v2 (6 Dec, after calibration A: black faces echo only face-on, the LiDAR never invents points): only
+// returns within 0.5 m of the LiDAR make obstacles (user: a small, sure scanning area).
+inline constexpr float map_max_range_m = 0.50f;          // further returns only clear, up to this
+// Ultrasonic mapping (perception::sonar_placer, calibration B): echoes up to here only; a point is placed only when
+// pings from different headings agree on one flat face or one corner (the echo is the perpendicular distance to a
+// face within ~+-40 deg of the axis, not the range along the axis).
+inline constexpr float sonar_map_max_m = 0.15f;
+inline constexpr float sonar_hear_half_rad = 0.733f;     // 42 deg: a face is heard this far off the axis (calib B 37-43)
 // 7a (5 Dec): rays grazing a BLACK cube's edge return the wall behind (no cube echo to fight back) and ate a mapped
 // cube in 6b-4 (6 cells -> 3, front face gone). Trial 1 cubes are fixed: once a cell is occupied, rays do not clear it.
 inline constexpr bool map_latch_occupied = true;

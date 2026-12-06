@@ -336,10 +336,11 @@ int main() {
         for (int i = 0; i < 40; ++i) g.add_ray(0.0125f, 0.5f, 0.9f, 0.5f);  // seen through 40 times
         assert(g.state(c, rr) == cell_state::cell_free);
         // a ray ending just past a cube edge does not clear the cube's cells (ray_keep)
-        g.add_ray(0.0125f, 0.2f, 0.6f, 0.2f);
-        g.add_ray(0.0125f, 0.2f, 0.6f, 0.2f);
-        assert(g.world_to_cell(0.6f, 0.2f, c, rr) && g.state(c, rr) == cell_state::cell_occupied);
-        g.add_ray(0.0125f, 0.2f, 0.62f, 0.2f);
+        // (within map_max_range_m: 0.5 m since Trial 1 v2)
+        g.add_ray(0.0125f, 0.2f, 0.45f, 0.2f);
+        g.add_ray(0.0125f, 0.2f, 0.45f, 0.2f);
+        assert(g.world_to_cell(0.45f, 0.2f, c, rr) && g.state(c, rr) == cell_state::cell_occupied);
+        g.add_ray(0.0125f, 0.2f, 0.47f, 0.2f);
         assert(g.state(c, rr) == cell_state::cell_occupied);
     }
 

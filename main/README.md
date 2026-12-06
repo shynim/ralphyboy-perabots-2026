@@ -17,10 +17,10 @@ All code is in `namespace perabot::app`. Each file includes only `common/app.h`.
 | `ctrl/ctrl_trial1.cpp` | **Trial 1 logic**: task select (button 2), start of a run, phases, taking plans, recovery, the next move when one finishes, the robot's track. |
 | `io/sensor_io_task.cpp` | I2C owner: direction handshake, STBY, sonars → filter → PERCEPT / CTRL / START fix, buttons. |
 | `io/imu_task.cpp`, `io/lidar_task.cpp` | Sensor tasks. The LiDAR motor runs only while `s_lidar_on` is set. |
-| `percept/percept_task.cpp` | Localise points, `map_builder`, sonar fusion, snapshots to PLAN, map records. |
+| `percept/percept_task.cpp` | `map_builder` (0.5 m), the start spin's points, `sonar_placer`, snapshots to PLAN, map / point records. |
 | `plan/plan_internal.h` | PLAN-only state and functions, shared by the three plan files. |
-| `plan/plan_map.cpp` | Cube completion (kept cubes), turn clearance, no-go marks, `find_escape`, plan/marks/map records. |
-| `plan/plan_localise.cpp` | START fix: `corner_fit`, sonar fit, guess, `plan_start_exit`. |
+| `plan/plan_map.cpp` | Planning map (sure cells + no-go marks), turn clearance, `find_escape`, plan / marks / map records (layer 2 = no-cross area). |
+| `plan/plan_localise.cpp` | START fix (v2): `wall_fix` on the start spin's LiDAR points, moves them into the trial frame. |
 | `plan/plan_task.cpp` | `make_plan` (complete → no-go → inflate → A* → smooth, then relax), replan when blocked, look and escape answers. |
 | `telem/telem_task.cpp`, `telem/leds.*` | Channels to WiFi and UART, LEDs, boot report, OTA confirm. |
 
@@ -31,30 +31,25 @@ Where to change what:
 - **Numbers:** `common/app_config.h`, or `components/config` for robot-wide values.
 - **A new cross-task value:** declare it in `app.h` and define it in `shared.cpp`.
 
-## Trial 1 sequence (CTRL phases; the telemetry numbers are in `bench_phase`)
+## Trial 1 sequence, v2 (6 Dec: rebuilt on calibrations A and B; CTRL phases, telemetry numbers in `bench_phase`)
 
-**Setup.** At power-on nothing runs. On button 2 (B7), a tap picks the task (1 → 2 → 3; LED index 0 blinks red / green / blue) and a 1 s hold confirms it. For task 1, the LiDAR spins up and the run starts once its rpm is in band.
+**Setup.** At power-on nothing runs. On button 2 (B7), a tap picks the task (1 → 2 → 3 → 4 → 5; LED index 0 blinks red / green / blue / magenta / cyan) and a 1 s hold confirms it. For task 1, the LiDAR spins up and the run starts once its rpm is in band.
+
+**Placing the robot:** centred in START (or slightly right), facing straight along the field (+y). That is the guess pose until the fix.
+
+**What counts as an obstacle (the map):**
+- **LiDAR:** valid returns within **0.5 m** (`map_max_range_m`). It never invents points, but it sees black faces only face-on, so a missing cube is normal. Further points are shown only (grey, tag 251).
+- **Sonars (`perception::sonar_placer`):** echoes up to **0.15 m** only (`sonar_map_max_m`). An echo is the perpendicular distance to a face within ±42° of the axis, so one echo says nothing about where. A point is placed only when pings from **different headings** (taken while turning) agree on one flat face or one corner. Each ping uses the pose at its own time.
+- **No cube completion.** Cells are inflated by 9 cm; the outline of that area is the no-cross line (record 47 layer 2).
 
 **Phases:**
-- **rest:** 2 s, hands off.
-- **localise:** 3 s still. PERCEPT stores LiDAR points (robot frame) and SENSOR_IO stores sonar echoes up to 30 cm.
-  - PLAN fits the START corner: the far walls give the heading and the near walls the position. If the near walls are black, the sonars give the position at the LiDAR heading.
-  - If nothing fits, it stands 3 s and tries again (3 tries), then goes on from its best guess.
-  - The estimator is then set to the fix, and mapping starts on the arena grid.
-- **map:** 1 s still, mapping.
-- **exit:** `plan_start_exit` gives a straight, an optional partial turn, then a straight, until the robot is 11.5 cm from both start walls. It never spins in the corner; the gripper is at the rear.
-- **look:** PLAN checks that a spin here is clear. If so, a 360° look-around (black cubes echo only when the beam hits them face-on).
-- **plan:** `complete_cubes` (grown only from a straight LiDAR face) → inflate 9 cm → A* to (1.10, 2.22) → `smooth_path` (pivots 10.5 cm clear).
-- **aim:** if the path leaves more than 45° off the nose, turn to face it first and let the sonars look.
-- **drive:** follow the path at 0.12 m/s; the front sonars slow it below 0.35 m. PLAN replans when the path is blocked. A confirmed front echo under 6 cm → recover, and a no-go mark is left.
-- **recover:** it never just stops.
-  - It stands still, then PLAN's `plan_escape` finds a spot where a full turn is clear (straight / turn / straight), and from there it replans.
-  - No escape: it backs up along its own track or wiggles 10° toward the open side.
-  - Plans that keep failing relax the inflation from 9 to 8 to 7.5 cm. After 2 failed plans it scans ±45°; after 3 or more, a full 360.
-- **door:** turn to +x, then drive through the door to (1.275, 2.22).
-- **settle:** 1 s still, then the summary.
-- **done.** Only ABORT, a direction fault or no LiDAR points → **halted**.
+- **rest:** 2 s, hands off. Mapping runs in the guess frame.
+- **exit:** follows a fixed arc out of START (6 cm straight, 60° right turn of radius 30 cm, 4 cm on). No turn on the spot near the start walls. A front echo under 12 cm cuts it short.
+- **spin (start):** one slow turn at about (0.30, 0.46). PERCEPT keeps the LiDAR points within 0.5 m.
+- **locating:** PLAN's `wall_fix` finds the left and bottom walls' face-on stretches and corrects x, y and heading. A new map starts in the trial frame, and the spin's points are replayed into it. No fix: one more spin, then it goes on from the guess.
+- **map:** 1 s still. **plan:** inflate 9 cm → A* to (1.10, 2.22) → `smooth_path`.
+- **aim / drive:** as before. Front echoes slow it below 0.35 m. A confirmed F / FL / FR echo under **12 cm** → **probe**: stop, turn ±50° (scan phase, so the sonars can place it), replan. The same spot probed twice leaves a no-go mark.
+- **recover / door / settle / done:** as before (`plan_escape`, back up along the track, wiggle; turn to +x, through the door).
 
-Ultrasonics: a ping is used only when 3 in a row agree (`sonar_filter`). `fuse_sonar_echo` merges the confirmed echo into the LiDAR map. Cells only the sonars saw are `cell_unconfirmed` (3): obstacles to A*, never grown into cubes.
 
 **Trial 1 frame:** origin at the START square's outer corner. x runs across the field (the door is in the x = 1.22 wall); y runs along it (2.44 m).

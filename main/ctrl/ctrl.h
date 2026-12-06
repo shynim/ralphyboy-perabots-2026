@@ -84,7 +84,13 @@ private:
     void go_path(uint64_t now_us, const core::pose& p) noexcept;
     // At a spot where turning is clear after a recovery: replan, scan or look around (by plan_fails_).
     void after_escape(uint64_t now_us, const core::pose& p) noexcept;
-    void start_localise(uint64_t now_us) noexcept;
+    // Trial 1 v2 start: the arc out of START, then the spin whose LiDAR points PLAN's wall fix uses.
+    void start_exit(uint64_t now_us) noexcept;
+    void start_fix_spin(uint64_t now_us, const char* what) noexcept;
+    // A confirmed echo right ahead while driving: stop, turn +-k_probe_half_rad (sonar_placer maps it), replan.
+    void start_probe(uint64_t now_us, const core::pose& p, const char* why) noexcept;
+    // Scan: turn to centre - half, sweep to centre + half, then plan.
+    void start_scan(uint64_t now_us, const core::pose& p, float centre_rad, float half_rad) noexcept;
     size_t take_path(const plan_msg& pm) noexcept;
     void start_drive(uint64_t now_us) noexcept;
 
@@ -117,10 +123,7 @@ private:
     uint64_t run_start_us_ = 0ull;
     bool localised_ = false;
     bool by_sonar_ = false;
-    planning::start_exit way_{};
-    uint8_t exit_leg_ = 0u;        // next exit leg: 0 first move, 1 turn, 2 second move
     uint8_t door_leg_ = 0u;        // 0 turning to +x, 1 driving through
-    uint32_t look_req_ = 0u;
     bool plan_asked_ = false;
     uint64_t plan_ask_after_us_ = 0ull;
     float max_cross_m_ = 0.0f;
@@ -131,7 +134,11 @@ private:
     uint8_t loc_tries_ = 0u;
     uint8_t plan_fails_ = 0u;      // plans failed in a row (no path / none in time): 2 -> scan toward the goal, 3+ -> 360
     uint8_t aim_leg_ = 0u;         // aim: 0 turning to the path, 1 waiting for the sonars
-    uint8_t scan_leg_ = 0u;        // scan: 0 to one side of the goal bearing, 1 sweep to the other
+    uint8_t scan_leg_ = 0u;        // scan: 0 to one side of the centre, 1 sweep to the other
+    float scan_half_rad_ = 0.0f;
+    float probe_x_ = 1e3f;         // where the last probe was (same spot again: no-go mark)
+    float probe_y_ = 1e3f;
+    uint32_t probes_ = 0u;
     size_t path_n_ = 0u;           // points in s_path_x/y (the path being aimed at / followed)
     float slow_f_ = 1.0f;          // sonar slow-down factor, rate limited
 

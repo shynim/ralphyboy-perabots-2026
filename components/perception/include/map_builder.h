@@ -49,6 +49,8 @@ public:
     const occupancy_grid& grid() const noexcept { return grid_; }
     const map_builder_stats& stats() const noexcept { return stats_; }
     // The last sector's points in the map frame (telemetry / viewer).
+    // ... and each one's range from the LiDAR (m), same order.
+    const float* last_ranges() const noexcept { return last_r_; }
     size_t last_points(const float*& x_m, const float*& y_m) const noexcept {
         x_m = last_x_;
         y_m = last_y_;
@@ -61,6 +63,7 @@ private:
     map_builder_stats stats_{};
     float last_x_[k_max_points]{};
     float last_y_[k_max_points]{};
+    float last_r_[k_max_points]{};
     size_t last_n_{0u};
 };
 

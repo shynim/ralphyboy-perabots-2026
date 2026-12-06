@@ -26,7 +26,8 @@ astar_result plan_astar_bounded(const core::map_snapshot& inflated_grid,
                               float start_y_m,
                               float goal_x_m,
                               float goal_y_m,
-                              uint32_t max_expanded_nodes);
+                              uint32_t max_expanded_nodes,
+                              float unknown_penalty = 0.5f);  // extra cost per metre of unknown, x the step
 
 /**
  * @brief Distance from a point to the nearest occupied cell's edge, capped at cap_m. The nearest point of that cell

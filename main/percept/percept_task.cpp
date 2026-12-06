@@ -1,6 +1,9 @@
-// PERCEPT task (core 0, 5 ms). Localising: sectors -> robot-frame points (s_loc_x/y, PSRAM). Running: sectors ->
-// map_builder (pose at each point's time), confirmed sonar echoes -> fuse_sonar_echo; snapshots to PLAN every
-// 200 ms, map rows (type 13) every 2 s, the points used (type 14), the sensor-source layer (type 47 layer 1).
+// PERCEPT task (core 0, 5 ms), Trial 1 v2. Sectors -> map_builder (pose at each point's time): returns within
+// map_max_range_m (0.5 m) make obstacles. During the start spin (s_collect) those points are also kept in the guess
+// frame (s_loc_x/y) for PLAN's wall fix; after the fix (new epoch) PLAN has moved them into the trial frame and they
+// are replayed into the new map. Sonar pings -> sonar_placer: a point only where pings from different headings agree
+// (<= 0.15 m). Snapshots to PLAN every 200 ms, map rows (type 13) every 2 s, points (type 14: tag 0 mapped LiDAR,
+// 251 far LiDAR, 252 placed sonar, 253 sonar echo not placed, on its axis), the sensor-source layer (47 layer 1).
 #include <cmath>
 
 #include "esp_heap_caps.h"
@@ -15,23 +18,52 @@ core::map_snapshot s_snap;                   // PERCEPT only
 core::lidar_sector s_queue[k_sector_queue];  // PERCEPT only: sectors waiting for their poses
 uint8_t* s_src_p = nullptr;                  // PERCEPT only: sensor-source cells (PSRAM), record 47 layer 1
 
+// The sector's points in the map frame: tag 0 = within map_max_range_m (they make obstacles), tag 251 = further
+// (shown only, up to k_far_show_m).
 void send_points(uint64_t now_us, uint8_t sector_seq, uint64_t sector_end_us) {
     const float* xs = nullptr;
     const float* ys = nullptr;
     const size_t n = s_map.last_points(xs, ys);
-    core::telem_lidar_points rec{};
-    rec.sector_seq = sector_seq;
-    rec.tag = 0u;  // map frame
-    rec.t_us = static_cast<uint32_t>(sector_end_us);
+    const float* rs = s_map.last_ranges();
+    core::telem_lidar_points rec[2]{};
+    for (size_t k = 0u; k < 2u; ++k) {
+        rec[k].sector_seq = sector_seq;
+        rec[k].tag = (k == 0u) ? 0u : 251u;
+        rec[k].t_us = static_cast<uint32_t>(sector_end_us);
+    }
     for (size_t i = 0u; i < n; ++i) {
-        rec.xy_mm[2u * rec.count] = static_cast<int16_t>(std::lround(xs[i] * 1000.0f));
-        rec.xy_mm[2u * rec.count + 1u] = static_cast<int16_t>(std::lround(ys[i] * 1000.0f));
-        if (++rec.count == 10u) {
-            (void)s_ch_percept.push(now_us, core::telem_record_type::lidar_points, &rec, sizeof(rec));
-            rec.count = 0u;
+        const size_t k = (rs[i] <= tuning::map_max_range_m) ? 0u : 1u;
+        if (k == 1u && rs[i] > k_far_show_m) continue;
+        core::telem_lidar_points& r = rec[k];
+        r.xy_mm[2u * r.count] = static_cast<int16_t>(std::lround(xs[i] * 1000.0f));
+        r.xy_mm[2u * r.count + 1u] = static_cast<int16_t>(std::lround(ys[i] * 1000.0f));
+        if (++r.count == 10u) {
+            (void)s_ch_percept.push(now_us, core::telem_record_type::lidar_points, &r, sizeof(r));
+            r.count = 0u;
         }
     }
-    if (rec.count > 0u) (void)s_ch_percept.push(now_us, core::telem_record_type::lidar_points, &rec, sizeof(rec));
+    for (size_t k = 0u; k < 2u; ++k) {
+        if (rec[k].count > 0u) {
+            (void)s_ch_percept.push(now_us, core::telem_record_type::lidar_points, &rec[k], sizeof(rec[k]));
+        }
+    }
+}
+
+// The start spin's points (guess frame) for PLAN's wall fix: mapped range only.
+void collect_points() {
+    if (s_loc_x == nullptr) return;
+    const float* xs = nullptr;
+    const float* ys = nullptr;
+    const size_t m = s_map.last_points(xs, ys);
+    const float* rs = s_map.last_ranges();
+    uint32_t n = s_loc_n.load();
+    for (size_t i = 0u; i < m && n < k_loc_points; ++i) {
+        if (rs[i] > tuning::map_max_range_m) continue;
+        s_loc_x[n] = xs[i];
+        s_loc_y[n] = ys[i];
+        ++n;
+    }
+    s_loc_n.store(n);
 }
 
 // Calibration (task 4): every point of a sector as the LiDAR gave it, record 15 tagged with the recording number.
@@ -58,26 +90,11 @@ void send_raw(uint64_t now_us, const core::lidar_sector& sec, uint8_t sector_seq
     if (rec.count > 0u) (void)s_ch_percept.push(now_us, core::telem_record_type::lidar_raw, &rec, sizeof(rec));
 }
 
-// A confirmed sonar echo -> fused into the map (sonar_fusion: beam arc vs the LiDAR's cells). Counts per result.
-uint32_t s_fuse_count[6];  // PERCEPT only, per perception::sonar_fuse_result
-void map_sonar_echo(const sonar_ping& ping) {
-    const core::sonar_sample& smp = ping.smp;
-    if (!ping.confirmed || smp.status != core::sample_status::ok || smp.no_echo || smp.sensor_id >= k_sonars) return;
-    if (!(smp.range_m >= tuning::sonar_min_range_m) || smp.range_m > tuning::sonar_max_range_m) return;
-    if (std::fabs(ping.turn_rate_radps) > k_sonar_map_max_turn_radps) return;
-    // Close confirmed echoes are accurate (beam <= +-6.5 cm, on axis for a face): they count like the LiDAR, so the
-    // sonars find cubes too (cube completion grows their cells).
-    const bool box = smp.range_m <= tuning::sonar_box_max_m;
-    const int16_t w = box ? tuning::sonar_fuse_weight_box
-                          : ((smp.range_m <= tuning::sonar_fuse_near_m) ? tuning::sonar_fuse_weight_near
-                                                                        : tuning::sonar_fuse_weight_far);
-    const perception::sonar_fuse_result r = perception::fuse_sonar_echo(
-        s_map.grid(), ping.sx_m, ping.sy_m, ping.axis_rad, smp.range_m, tuning::sonar_half_beam_rad, w, box);
-    ++s_fuse_count[static_cast<uint8_t>(r)];
-}
-
-// Ultrasonic echoes to the dashboard (record 14, tag 252 confirmed / 253 not): the beam axis at the echo's range.
-core::telem_lidar_points s_echo_rec[2];  // PERCEPT only: [0] confirmed, [1] not
+// Ultrasonics (sonar_placer, calibration B): a point only where the pings agree. The dashboard gets the placed points
+// (tag 252) and the echoes not placed, drawn on the sonar's axis (tag 253).
+perception::sonar_placer s_placer;       // PERCEPT only
+uint32_t s_sonar_placed = 0u;            // PERCEPT only: per run
+core::telem_lidar_points s_echo_rec[2];  // PERCEPT only: [0] placed, [1] not
 
 void flush_echoes(uint64_t now_us, size_t k) {
     if (s_echo_rec[k].count == 0u) return;
@@ -85,23 +102,30 @@ void flush_echoes(uint64_t now_us, size_t k) {
     s_echo_rec[k] = core::telem_lidar_points{};
 }
 
-void send_echo(uint64_t now_us, const sonar_ping& ping) {
-    const core::sonar_sample& smp = ping.smp;
-    if (smp.status != core::sample_status::ok || smp.no_echo || !(smp.range_m >= tuning::sonar_min_range_m) ||
-        smp.range_m > tuning::sonar_max_range_m) {
-        return;
-    }
-    const size_t k = ping.confirmed ? 0u : 1u;
+void send_echo(uint64_t now_us, size_t k, float x, float y, uint64_t t_us) {
     core::telem_lidar_points& rec = s_echo_rec[k];
     if (rec.count == 0u) {
-        rec.tag = ping.confirmed ? 252u : 253u;
-        rec.t_us = static_cast<uint32_t>(smp.timestamp_us);
+        rec.tag = (k == 0u) ? 252u : 253u;
+        rec.t_us = static_cast<uint32_t>(t_us);
     }
-    const float x = ping.sx_m + smp.range_m * std::cos(ping.axis_rad);
-    const float y = ping.sy_m + smp.range_m * std::sin(ping.axis_rad);
     rec.xy_mm[2u * rec.count] = static_cast<int16_t>(std::lround(x * 1000.0f));
     rec.xy_mm[2u * rec.count + 1u] = static_cast<int16_t>(std::lround(y * 1000.0f));
     if (++rec.count == 10u) flush_echoes(now_us, k);
+}
+
+void take_ping(uint64_t now_us, const sonar_ping& ping, bool map_it) {
+    const core::sonar_sample& smp = ping.smp;
+    const bool echo = smp.status == core::sample_status::ok && !smp.no_echo;
+    const perception::sonar_place pl =
+        s_placer.add(smp.sensor_id, echo ? smp.range_m : NAN, ping.sx_m, ping.sy_m, ping.axis_rad, smp.timestamp_us);
+    if (!pl.echo) return;
+    if (pl.placed) {
+        if (map_it) s_map.grid().add_point_hit(pl.x_m, pl.y_m, k_sonar_place_weight, true);
+        ++s_sonar_placed;
+        send_echo(now_us, 0u, pl.x_m, pl.y_m, smp.timestamp_us);
+    } else {
+        send_echo(now_us, 1u, pl.axis_x_m, pl.axis_y_m, smp.timestamp_us);
+    }
 }
 
 }  // namespace
@@ -126,15 +150,20 @@ void percept_task(void*) {
     bool was_collecting = false;
     bool have_map = false;
     uint8_t sector_seq = 0u;
+    uint8_t raw_seq = 0u;
     uint64_t last_snap_us = 0ull;
     uint64_t last_plan_snap_us = 0ull;
-    uint32_t sonar_hits = 0u;
     uint16_t snap_row = k_rows;    // == rows: no snapshot being sent
     uint16_t src_chunk = 0xFFFFu;  // sensor-source layer chunk being sent (0xFFFF: none)
     uint16_t src_seq = 0u;
     uint64_t last_src_us = 0ull;
     const uint64_t hold_us = static_cast<uint64_t>(
         (tuning::lidar_point_time_offset_us > 0) ? tuning::lidar_point_time_offset_us : 0) + k_pose_margin_us;
+    perception::sonar_placer_params spp{};
+    spp.max_range_m = tuning::sonar_map_max_m;
+    spp.hear_half_rad = tuning::sonar_hear_half_rad;
+    s_placer.set_params(spp);
+    s_placer.reset();
 
     for (;;) {
         (void)xTaskDelayUntil(&wake, ticks_at_least_one(k_percept_period_ms));
@@ -146,7 +175,8 @@ void percept_task(void*) {
         if (collecting && !was_collecting) s_loc_n.store(0u);
         was_collecting = collecting;
 
-        // A new run: a new map on the arena grid (trial frame; CTRL set the pose and cleared the history).
+        // A new map: at the run's start (guess frame) and after the wall fix (trial frame). CTRL set the pose and
+        // cleared the history first.
         const uint32_t e = s_map_epoch.load();
         if (mapping && e != epoch) {
             epoch = e;
@@ -161,33 +191,28 @@ void percept_task(void*) {
             }
             q_len = 0u;
             q_dropped = 0u;
-            sonar_hits = 0u;
-            std::memset(s_fuse_count, 0, sizeof(s_fuse_count));
+            s_sonar_placed = 0u;
+            s_placer.reset();
             last_snap_us = now_us;
             if (!have_map) (void)s_ch_percept.push_text(now_us, "map init FAILED");
+            // The start spin's points, moved into the trial frame by PLAN: replayed as rays from the spin centre.
+            if (have_map && s_loc_fixed.exchange(false) && s_loc_x != nullptr) {
+                const uint32_t n = s_loc_n.load();
+                for (uint32_t i = 0u; i < n; ++i) s_map.grid().add_ray(s_loc_cx, s_loc_cy, s_loc_x[i], s_loc_y[i]);
+                char line[48];
+                std::snprintf(line, sizeof(line), "map: %" PRIu32 " start-spin points replayed", n);
+                (void)s_ch_percept.push_text(now_us, line);
+            }
         }
 
-        // New sector -> queue (copied: the triple buffer slot is reused), or the START fix points.
+        // New sector -> queue (copied: the triple buffer slot is reused); calibration recordings stream it raw.
         const core::lidar_sector* sec = nullptr;
         (void)s_sectors.acquire_read(sec);
         if (sec != nullptr && sec->point_count > 0u && sec->end_time_us != last_end_us) {
             last_end_us = sec->end_time_us;
             const uint8_t tag = s_calib_tag.load();
-            if (tag != 0u) send_raw(now_us, *sec, ++sector_seq, tag);
-            if (collecting && s_loc_x != nullptr) {
-                // Standing still: the robot frame needs no pose. The driver already applied the yaw calibration.
-                uint32_t n = s_loc_n.load();
-                for (uint16_t i = 0u; i < sec->point_count && n < k_loc_points; ++i) {
-                    const float r = sec->range_m[i];
-                    if ((sec->flags[i] & 0x01u) == 0u || !(r >= tuning::lidar_min_range_m) || r > k_loc_max_range_m) {
-                        continue;
-                    }
-                    s_loc_x[n] = geometry::lidar_pose.x_m + r * std::cos(sec->angle_rad[i]);
-                    s_loc_y[n] = geometry::lidar_pose.y_m + r * std::sin(sec->angle_rad[i]);
-                    ++n;
-                }
-                s_loc_n.store(n);
-            } else if (mapping && have_map) {
+            if (tag != 0u) send_raw(now_us, *sec, ++raw_seq, tag);
+            if (mapping && have_map) {
                 if (q_len == k_sector_queue) {  // full: drop the oldest
                     q_head = (q_head + 1u) % k_sector_queue;
                     --q_len;
@@ -203,6 +228,7 @@ void percept_task(void*) {
             const core::lidar_sector& s = s_queue[q_head];
             if (now_us < s.end_time_us + hold_us) break;
             (void)s_map.add_sector(s, s_hist);
+            if (collecting) collect_points();
             win.items += 1u;
             win.age(now_us - s.end_time_us);
             send_points(now_us, ++sector_seq, s.end_time_us);
@@ -210,16 +236,10 @@ void percept_task(void*) {
             --q_len;
         }
 
-        // Sonar echoes (the ring is always drained).
+        // Sonar pings (the ring is always drained).
         sonar_ping ping{};
         while (s_sonar_ring.pop(ping)) {
-            if (mapping && have_map) {
-                send_echo(now_us, ping);
-                if (ping.confirmed) {
-                    map_sonar_echo(ping);
-                    ++sonar_hits;
-                }
-            }
+            if (mapping && have_map) take_ping(now_us, ping, true);
         }
         flush_echoes(now_us, 0u);
         flush_echoes(now_us, 1u);
@@ -242,7 +262,7 @@ void percept_task(void*) {
             ++src_chunk;
         }
 
-        // Snapshots (occupied cells only the sonars saw = 3): rows to telemetry every 2 s, to PLAN every 200 ms.
+        // Snapshots: rows to telemetry every 2 s, to PLAN every 200 ms (sonar cells are near = occupied).
         const bool stopped = was_mapping && !mapping;
         if (have_map && ((mapping && now_us - last_snap_us >= k_snapshot_period_us) || stopped)) {
             last_snap_us = now_us;
@@ -262,28 +282,22 @@ void percept_task(void*) {
         if (stopped && have_map) {
             const perception::map_builder_stats& st = s_map.stats();
             uint32_t occ = 0u;
-            uint32_t sonar_only = 0u;
             for (size_t i = 0u; i < static_cast<size_t>(k_cols) * k_rows; ++i) {
                 if (s_snap.grid[i] == static_cast<uint8_t>(perception::cell_state::cell_occupied)) ++occ;
-                if (s_snap.grid[i] == static_cast<uint8_t>(perception::cell_state::cell_unconfirmed)) ++sonar_only;
             }
             char line[96];
-            std::snprintf(line, sizeof(line), "map: %" PRIu32 " occ, %" PRIu32 " sonar-only, %" PRIu32 " sectors",
-                          occ, sonar_only, st.sectors);
+            std::snprintf(line, sizeof(line), "map: %" PRIu32 " occ, %" PRIu32 " sonar placed, %" PRIu32 " sectors", occ,
+                          s_sonar_placed, st.sectors);
             (void)s_ch_percept.push_text(now_us, line);
             std::snprintf(line, sizeof(line), "skipped: no pose %" PRIu32 " turn %" PRIu32 " q drop %" PRIu32,
                           st.points_no_pose, st.points_turning, q_dropped);
-            (void)s_ch_percept.push_text(now_us, line);
-            // Confirmed sonar echoes: reinforced / beside / placed / wall / lidar-free.
-            std::snprintf(line, sizeof(line), "sonar fuse R%" PRIu32 " B%" PRIu32 " P%" PRIu32 " W%" PRIu32 " F%" PRIu32,
-                          s_fuse_count[0], s_fuse_count[1], s_fuse_count[2], s_fuse_count[3], s_fuse_count[4]);
             (void)s_ch_percept.push_text(now_us, line);
         }
         was_mapping = mapping;
 
         win.record(period_us, k_percept_period_ms * 1000ull, k_percept_late_us, s_clock.now_us() - now_us);
         if (win.due(now_us)) {
-            win.extra = sonar_hits;
+            win.extra = s_sonar_placed;
             win.publish(now_us, s_ch_percept);
         }
     }

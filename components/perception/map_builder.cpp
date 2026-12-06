@@ -88,6 +88,7 @@ size_t map_builder::add_sector(const core::lidar_sector& sector, const estimatio
         grid_.add_ray(lx, ly, px, py);
         last_x_[last_n_] = px;
         last_y_[last_n_] = py;
+        last_r_[last_n_] = range;
         ++last_n_;
         ++used;
     }
