@@ -15,6 +15,8 @@ hal::EspPcntCounter s_pcnt_right;
 hal::EspCaptureTimer s_echo[k_sonars];
 }  // namespace
 
+hal::EspPwmOutput s_servo_grip;
+hal::EspPwmOutput s_servo_lift;
 hal::EspI2cBus s_i2c;
 drivers::expander_driver s_expander;
 drivers::motor_driver s_motors;
@@ -39,6 +41,13 @@ bool init_hardware() {
                                         pins::pwm_resolution_bits, false) &&
                         s_pwm_right.init(pins::ledc_ch_motor_right, pins::motor_pwm_right_gpio,
                                          pins::motor_pwm_freq_hz, pins::pwm_resolution_bits, false);
+    // Duty 0 = no pulses, so the arm does not move at power-on. Not part of the init result: driving needs no arm.
+    const bool servo_ok =
+        s_servo_grip.init(pins::ledc_ch_servo_grip, pins::servo_grip_gpio, pins::servo_pwm_freq_hz,
+                          pins::servo_pwm_resolution_bits, false) &&
+        s_servo_lift.init(pins::ledc_ch_servo_lift, pins::servo_lift_gpio, pins::servo_pwm_freq_hz,
+                          pins::servo_pwm_resolution_bits, false);
+    if (!servo_ok) ESP_LOGE(k_tag, "servo PWM init failed");
     const bool pcnt_ok =
         s_pcnt_left.init(pins::pcnt_unit_left, pins::enc_left_a_gpio, pins::enc_left_b_gpio, k_glitch_filter_ns) &&
         s_pcnt_right.init(pins::pcnt_unit_right, pins::enc_right_a_gpio, pins::enc_right_b_gpio, k_glitch_filter_ns);

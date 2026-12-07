@@ -57,6 +57,7 @@ void sensor_io_task(void*) {
     uint64_t last_btn_us = 0ull;
     uint8_t last_buttons = 0xFFu;
     uint64_t btn1_since_us = 0ull;
+    uint64_t btn1_down_us = 0ull;
     uint64_t btn2_since_us = 0ull;
     bool btn2_held_sent = false;
     bool sonar_was_on = false;
@@ -148,6 +149,13 @@ void sensor_io_task(void*) {
                     }
                     btn2_since_us = 0ull;
                     btn2_held_sent = false;
+                }
+                // Button 1 taps are counted always (servo setup); its other uses below are idle only.
+                if ((touched & pins::mcp_btn_task1_bit) != 0u) {
+                    if (btn1_down_us == 0ull && !first_read) btn1_down_us = now_us;
+                } else {
+                    if (btn1_down_us != 0ull && now_us - btn1_down_us <= k_btn2_tap_max_us) s_btn1_taps.fetch_add(1u);
+                    btn1_down_us = 0ull;
                 }
                 // Touch button 1 (B6) while idle: a short touch (< 1 s) runs the LED self-test again; held 3 s
                 // boots the other app slot (OTA, no cable).

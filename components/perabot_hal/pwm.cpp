@@ -10,6 +10,11 @@
 
 namespace perabot::hal {
 
+namespace {
+// LEDC has 4 timers: channels 0..2 own one each, 3 and up share timer 3 (the two 50 Hz servos).
+[[maybe_unused]] constexpr int timer_for(int channel) { return (channel < 3) ? channel : 3; }
+}  // namespace
+
 bool EspPwmOutput::init(
     int channel_or_timer, int gpio, uint32_t freq_hz, uint8_t resolution_bits, bool active_low) {
     initialized_ = false;
@@ -24,10 +29,11 @@ bool EspPwmOutput::init(
     channel_ = channel_or_timer;
     gpio_ = gpio;
     res_bits_ = resolution_bits;
+    freq_hz_ = freq_hz;
     active_low_ = active_low;
 
 #if defined(ESP_PLATFORM)
-    const int timer_idx = channel_ % 4;
+    const int timer_idx = timer_for(channel_);
     ledc_timer_config_t timer_cfg{};
     timer_cfg.speed_mode = LEDC_LOW_SPEED_MODE;
     timer_cfg.duty_resolution = static_cast<ledc_timer_bit_t>(res_bits_);
@@ -68,12 +74,12 @@ bool EspPwmOutput::set_duty(float duty01) {
 
 #if defined(ESP_PLATFORM)
     if (forced_low_) {
-        const int timer_idx = channel_ % 4;
+        const int timer_idx = timer_for(channel_);
         ledc_timer_config_t timer_cfg{};
         timer_cfg.speed_mode = LEDC_LOW_SPEED_MODE;
         timer_cfg.duty_resolution = static_cast<ledc_timer_bit_t>(res_bits_);
         timer_cfg.timer_num = static_cast<ledc_timer_t>(timer_idx);
-        timer_cfg.freq_hz = 20000U;
+        timer_cfg.freq_hz = freq_hz_;
         timer_cfg.clk_cfg = LEDC_AUTO_CLK;
         (void)ledc_timer_config(&timer_cfg);
 

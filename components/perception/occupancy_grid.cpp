@@ -155,6 +155,38 @@ void occupancy_grid::add_point_hit(float x_m, float y_m, int16_t weight, bool ne
     bits_[k] |= static_cast<uint8_t>(k_seen | k_sonar | (near ? k_sonar_near : 0u));
 }
 
+void occupancy_grid::add_grow_hit(float x_m, float y_m, int16_t weight) noexcept {
+    int c = 0;
+    int r = 0;
+    if (cols_ == 0u || !world_to_cell(x_m, y_m, c, r)) {
+        return;
+    }
+    const size_t k = index(c, r);
+    if ((bits_[k] & k_fixed) != 0u) {
+        return;
+    }
+    const int v = ev_[k] + weight;
+    ev_[k] = static_cast<int8_t>((v > p_.max_evidence) ? p_.max_evidence : ((v < p_.min_evidence) ? p_.min_evidence : v));
+    bits_[k] |= static_cast<uint8_t>(k_seen | k_grown);
+}
+
+bool occupancy_grid::sensed(int col, int row) const noexcept {
+    if (col < 0 || row < 0 || col >= cols_ || row >= rows_) {
+        return false;
+    }
+    const size_t k = index(col, row);
+    return (bits_[k] & k_fixed) == 0u && (bits_[k] & (k_lidar | k_sonar)) != 0u && ev_[k] >= p_.occupied;
+}
+
+void occupancy_grid::grown_cells(uint8_t* out) const noexcept {
+    for (size_t k = 0u; k < static_cast<size_t>(cols_) * rows_; ++k) {
+        out[k] = ((bits_[k] & (k_fixed | k_lidar | k_sonar)) == 0u && (bits_[k] & k_grown) != 0u &&
+                  ev_[k] >= p_.occupied)
+                     ? 1u
+                     : 0u;
+    }
+}
+
 cell_state occupancy_grid::state(int col, int row) const noexcept {
     if (col < 0 || row < 0 || col >= cols_ || row >= rows_) {
         return cell_state::cell_occupied;  // outside the map: treat as a wall

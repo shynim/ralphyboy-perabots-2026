@@ -61,11 +61,11 @@ private:
     void take_plans() noexcept;
     void next_step() noexcept;
 
-    // ---- tasks 4 / 5: sensor-trust calibration (ctrl_calib.cpp)
-    void calib_start(uint8_t mode) noexcept;
-    void calib_step(bool tapped, bool held) noexcept;
-    void calib_drive() noexcept;  // calib B spin: wheel targets (called from step_primitive)
-    void calib_stop(uint64_t now_us) noexcept;
+    // ---- task 4: arm servo setup (ctrl_servo.cpp)
+    void servo_start() noexcept;
+    void servo_step(bool minus, bool plus, bool held) noexcept;
+    void servo_prompt() noexcept;
+    void servo_release() noexcept;
 
     // ---- actions (ctrl_trial1.cpp)
     void enter(bench_phase next, uint64_t now_us) noexcept;
@@ -107,14 +107,12 @@ private:
     uint32_t holds_seen_ = 0u;
     uint64_t spinup_since_us_ = 0ull;  // task 1 confirmed, waiting for the LiDAR rpm
 
-    // Calibration (task 4).
-    uint8_t calib_n_ = 0u;             // recordings made since power-on (the tag of the newest)
-    uint64_t calib_until_us_ = 0ull;   // calib A: recording until then (0 = not recording)
-    uint8_t calib_mode_ = 4u;          // 4 = A (still), 5 = B (spin)
-    uint8_t spin_step_ = 0u;           // calib B: 0 idle, 1 still before, 2 spinning, 3 still after
-    uint64_t spin_step_us_ = 0ull;
-    float spin_from_rad_ = 0.0f;       // turned_rad_ when the spin started
-    float spin_w_ = 0.0f;              // current spin rate (ramped)
+    // Arm servo setup (task 4).
+    uint32_t btn1_taps_seen_ = 0u;
+    uint8_t servo_step_ = 0u;      // 0 centred, 1..k_servo_poses jogging that pose, above = all saved
+    uint16_t servo_grip_us_ = 0u;
+    uint16_t servo_lift_us_ = 0u;
+    uint16_t servo_saved_us_[k_servo_poses]{};
 
     // The run.
     bench_phase ph_ = bench_phase::waiting;

@@ -43,6 +43,13 @@ public:
     // return (mark_unconfirmed snapshots show far-only sonar cells as cell_unconfirmed, near ones as cell_occupied,
     // so cube completion can use them).
     void add_point_hit(float x_m, float y_m, int16_t weight, bool near = false) noexcept;
+    // Sonar growth (sonar_grow): evidence for a cell next to a sensed obstacle. Marked grown, not sensed: a grown
+    // cell never anchors further growth.
+    void add_grow_hit(float x_m, float y_m, int16_t weight) noexcept;
+    // Occupied and found by a sensor directly (a LiDAR return or a placed sonar point), not a fixed wall: an anchor.
+    bool sensed(int col, int row) const noexcept;
+    // 1 where an occupied cell exists only because the sonars grew it (record 47 layer 3), else 0. cols x rows.
+    void grown_cells(uint8_t* out) const noexcept;
     // Make a border cell an ordinary cell again (Trial 1: the door in the right wall).
     void clear_fixed(int col, int row) noexcept;
 
@@ -69,6 +76,7 @@ private:
     static constexpr uint8_t k_lidar = 0x04u;  // a LiDAR return landed here
     static constexpr uint8_t k_sonar = 0x08u;  // an ultrasonic echo was put here
     static constexpr uint8_t k_sonar_near = 0x10u;  // ... a close, confirmed one (counts like the LiDAR)
+    static constexpr uint8_t k_grown = 0x20u;       // sonar growth of a sensed obstacle
 
     size_t index(int col, int row) const noexcept {
         return static_cast<size_t>(row) * cols_ + static_cast<size_t>(col);

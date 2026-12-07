@@ -77,6 +77,7 @@ void ctrl_loop::init() noexcept {
     win_.window_start_us = s_clock.now_us();
     taps_seen_ = s_btn2_taps.load();
     holds_seen_ = s_btn2_holds.load();
+    btn1_taps_seen_ = s_btn1_taps.load();
     s_pi_left.set_gains(wheel_gains());
     s_pi_right.set_gains(wheel_gains());
     s_prim.set_config(primitive_cfg());
@@ -136,7 +137,6 @@ void ctrl_loop::step_primitive() noexcept {
         }
     }
     t_.running = t_.moving_phase && t_.po.status == perabot::control::primitive_status::running;
-    if (ph == bench_phase::calib) calib_drive();
 }
 
 // Ultrasonics while moving: slow down near echoes (drive), a confirmed one right ahead -> probe (turn +-50 deg so it

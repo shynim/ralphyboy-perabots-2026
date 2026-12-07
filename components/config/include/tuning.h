@@ -147,6 +147,13 @@ inline constexpr float lidar_support_tol_rel = 0.05f;
 // face within ~+-40 deg of the axis, not the range along the axis).
 inline constexpr float sonar_map_max_m = 0.15f;
 inline constexpr float sonar_hear_half_rad = 0.733f;     // 42 deg: a face is heard this far off the axis (calib B 37-43)
+// Sonar growth (perception::sonar_grow, 7 Dec): confirmed echoes, driving or still, may enlarge an obstacle the map
+// already has (never create or shrink one). Kept low on purpose: each obstacle grows by at most sonar_grow_max_m, a
+// cell needs map_occupied_evidence / sonar_grow_weight pings (5), the anchor-to-face link is at most 8 cm.
+inline constexpr float sonar_grow_max_m = 0.05f;
+inline constexpr float sonar_grow_link_m = 0.08f;
+inline constexpr float sonar_grow_tol_m = 0.015f;
+inline constexpr int16_t sonar_grow_weight = 1;
 // 7a (5 Dec): rays grazing a BLACK cube's edge return the wall behind (no cube echo to fight back) and ate a mapped
 // cube in 6b-4 (6 cells -> 3, front face gone). Trial 1 cubes are fixed: once a cell is occupied, rays do not clear it.
 inline constexpr bool map_latch_occupied = true;
@@ -172,5 +179,13 @@ inline constexpr size_t task_log_ring_capacity = 128u;
 inline constexpr uint16_t telem_udp_port = 47269u;  // robot and PC both use this port
 inline constexpr uint16_t ota_http_port = 8032u;     // debug builds: OTA upload server (tools/ota.py)
 inline constexpr uint32_t telem_ctrl_decimation = 2u;  // CTRL snapshot every 2nd tick = 100 Hz
+
+// Arm servo positions (MG90S pulse widths), measured with task 4 on the assembled arm, 7 Dec.
+// Never command outside these: they are the mechanism's travel. Lift up blocks the LiDAR.
+inline constexpr uint16_t servo_grip_retracted_us = 1380u;
+inline constexpr uint16_t servo_grip_gripped_us = 1800u;
+inline constexpr uint16_t servo_lift_down_us = 1650u;
+inline constexpr uint16_t servo_lift_neutral_us = 1260u;
+inline constexpr uint16_t servo_lift_up_us = 990u;
 
 }  // namespace perabot::config::tuning

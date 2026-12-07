@@ -32,6 +32,7 @@ private:
     int channel_ = 0;
     int gpio_ = -1;
     uint8_t res_bits_ = 12U;
+    uint32_t freq_hz_ = 0U;
     bool active_low_ = false;
     bool forced_low_ = false;
     float last_duty_ = 0.0f;

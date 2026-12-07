@@ -35,6 +35,7 @@
 #include "pcnt.h"
 #include "pins.h"
 #include "pose_estimator.h"
+#include "sonar_grow.h"
 #include "pose_history.h"
 #include "primitives.h"
 #include "pwm.h"
@@ -63,11 +64,11 @@ namespace planning = perabot::planning;
 enum class bench_phase : uint8_t {
     waiting = 0, rest = 1, localise = 2, locating = 3, map = 4, exit = 5, look = 6, spin = 7, plan = 8, drive = 9,
     door = 10, settle = 11, done = 12, halted = 13, recover = 14, aim = 15, scan = 16,
-    calib = 17  // tasks 4 / 5: sensor-trust calibration (button 2 tap = one recording)
+    servo = 17  // task 4: arm servo setup
 };
 
 // One-shot LED animations on index 0 (setup feedback).
-enum class led_event : uint8_t { none = 0, task1 = 1, task2 = 2, task3 = 3, confirm = 4, refused = 5, task4 = 6, task5 = 7 };
+enum class led_event : uint8_t { none = 0, task1 = 1, task2 = 2, task3 = 3, confirm = 4, refused = 5, task4 = 6 };
 
 // ---------------------------------------------------------------- messages between tasks
 // A path from PLAN to CTRL (triple buffer: PLAN writes, CTRL reads; seq 0 = nothing yet).
@@ -155,12 +156,11 @@ extern uint8_t s_loc_sonar_pings[k_sonars];
 
 // Flags and request counters (atomics; the writer -> reader is in the comment).
 extern std::atomic<bool> s_stby_want;            // CTRL -> SENSOR_IO: motor driver STBY
+extern std::atomic<uint32_t> s_btn1_taps;        // SENSOR_IO -> CTRL: button 1 taps (< 0.6 s)
 extern std::atomic<uint32_t> s_btn2_taps;        // SENSOR_IO -> CTRL: button 2 taps (< 0.6 s)
 extern std::atomic<uint32_t> s_btn2_holds;       // SENSOR_IO -> CTRL: button 2 holds (>= 1 s)
 extern std::atomic<bool> s_lidar_on;             // CTRL -> LIDAR: motor on (off at power-on and when idle)
 extern std::atomic<bool> s_sonar_on;             // CTRL -> SENSOR_IO: ping the sonars (off at power-on and when idle)
-extern std::atomic<uint8_t> s_calib_tag;         // CTRL -> PERCEPT, TELEM: calibration recording number (0 = none)
-extern std::atomic<bool> s_calib_b;              // CTRL -> TELEM: calibration B (spin) mode, for the LED colour
 extern std::atomic<uint32_t> s_led_event;        // CTRL -> TELEM: (count << 4) | led_event kind
 extern std::atomic<bool> s_tasks_ok;             // app_main -> TELEM: false = a task could not be created
 extern std::atomic<bool> s_collect;              // CTRL -> PERCEPT, SENSOR_IO: gather the START fix data
@@ -194,6 +194,8 @@ extern core::telem_channel* const s_channels[7];
 // ---------------------------------------------------------------- hardware (board.cpp)
 extern hal::EspI2cBus s_i2c;                   // SENSOR_IO only after init
 extern drivers::expander_driver s_expander;    // SENSOR_IO only after init
+extern hal::EspPwmOutput s_servo_grip;   // CTRL only; no pulses until task 4
+extern hal::EspPwmOutput s_servo_lift;
 extern drivers::motor_driver s_motors;         // CTRL
 extern drivers::encoders_driver s_encoders;    // CTRL
 extern drivers::sonar_array_driver s_sonars;   // SENSOR_IO

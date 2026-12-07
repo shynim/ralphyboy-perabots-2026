@@ -68,34 +68,13 @@ void collect_points() {
     s_loc_n.store(n);
 }
 
-// Calibration (task 4): every point of a sector as the LiDAR gave it, record 15 tagged with the recording number.
-void send_raw(uint64_t now_us, const core::lidar_sector& sec, uint8_t sector_seq, uint8_t tag) {
-    core::telem_lidar_raw rec{};
-    rec.sector_seq = sector_seq;
-    rec.tag = tag;
-    rec.t_us = static_cast<uint32_t>(sec.end_time_us);
-    for (uint16_t i = 0u; i < sec.point_count; ++i) {
-        float deg = sec.angle_rad[i] * core::k_rad_to_deg;
-        if (deg < 0.0f) deg += 360.0f;
-        const long cdeg = std::lround(deg * 100.0f) % 36000L;
-        const long mm = std::lround(sec.range_m[i] * 1000.0f);
-        uint16_t r = static_cast<uint16_t>((mm < 0L) ? 0L : ((mm > 0x3FFFL) ? 0x3FFFL : mm));
-        if ((sec.flags[i] & 0x02u) != 0u) r = static_cast<uint16_t>(r | 0x4000u);
-        if ((sec.flags[i] & 0x01u) != 0u) r = static_cast<uint16_t>(r | 0x8000u);
-        rec.pt[2u * rec.count] = static_cast<uint16_t>(cdeg);
-        rec.pt[2u * rec.count + 1u] = r;
-        if (++rec.count == 10u) {
-            (void)s_ch_percept.push(now_us, core::telem_record_type::lidar_raw, &rec, sizeof(rec));
-            rec.count = 0u;
-        }
-    }
-    if (rec.count > 0u) (void)s_ch_percept.push(now_us, core::telem_record_type::lidar_raw, &rec, sizeof(rec));
-}
-
 // Ultrasonics (sonar_placer, calibration B): a point only where the pings agree. The dashboard gets the placed points
 // (tag 252) and the echoes not placed, drawn on the sonar's axis (tag 253).
 perception::sonar_placer s_placer;       // PERCEPT only
+const perception::sonar_grow_params s_grow_prm{};  // tuning.h sonar_grow_*
 uint32_t s_sonar_placed = 0u;            // PERCEPT only: per run
+uint32_t s_sonar_grown = 0u;             // PERCEPT only: per run, echoes that grew an obstacle
+uint8_t* s_grow_p = nullptr;             // PERCEPT only: grown cells (PSRAM), record 47 layer 3
 core::telem_lidar_points s_echo_rec[2];  // PERCEPT only: [0] placed, [1] not
 
 void flush_echoes(uint64_t now_us, size_t k) {
@@ -121,6 +100,12 @@ void take_ping(uint64_t now_us, const sonar_ping& ping, bool map_it) {
     const perception::sonar_place pl =
         s_placer.add(smp.sensor_id, echo ? smp.range_m : NAN, ping.sx_m, ping.sy_m, ping.axis_rad, smp.timestamp_us);
     if (!pl.echo) return;
+    // Growth of an obstacle the map already has: confirmed echoes, driving or still (not turning fast: pose error).
+    if (map_it && ping.confirmed && std::fabs(ping.turn_rate_radps) <= tuning::map_max_turn_rate_radps) {
+        const perception::sonar_grow_result gr =
+            perception::grow_from_echo(s_map.grid(), ping.sx_m, ping.sy_m, ping.axis_rad, smp.range_m, s_grow_prm);
+        if (gr.cells > 0u) ++s_sonar_grown;
+    }
     if (pl.placed) {
         if (map_it) s_map.grid().add_point_hit(pl.x_m, pl.y_m, k_sonar_place_weight, true);
         ++s_sonar_placed;
@@ -134,7 +119,8 @@ void take_ping(uint64_t now_us, const sonar_ping& ping, bool map_it) {
 
 bool percept_alloc_buffers() {
     s_src_p = static_cast<uint8_t*>(heap_caps_malloc(tuning::max_grid_cells, MALLOC_CAP_SPIRAM));
-    return s_src_p != nullptr;
+    s_grow_p = static_cast<uint8_t*>(heap_caps_malloc(tuning::max_grid_cells, MALLOC_CAP_SPIRAM));
+    return s_src_p != nullptr && s_grow_p != nullptr;
 }
 
 void percept_task(void*) {
@@ -152,7 +138,6 @@ void percept_task(void*) {
     bool was_collecting = false;
     bool have_map = false;
     uint8_t sector_seq = 0u;
-    uint8_t raw_seq = 0u;
     uint64_t last_snap_us = 0ull;
     uint64_t last_plan_snap_us = 0ull;
     uint16_t snap_row = k_rows;    // == rows: no snapshot being sent
@@ -194,18 +179,17 @@ void percept_task(void*) {
             q_len = 0u;
             q_dropped = 0u;
             s_sonar_placed = 0u;
+            s_sonar_grown = 0u;
             s_placer.reset();
             last_snap_us = now_us;
             if (!have_map) (void)s_ch_percept.push_text(now_us, "map init FAILED");
         }
 
-        // New sector -> queue (copied: the triple buffer slot is reused); calibration recordings stream it raw.
+        // New sector -> queue (copied: the triple buffer slot is reused).
         const core::lidar_sector* sec = nullptr;
         (void)s_sectors.acquire_read(sec);
         if (sec != nullptr && sec->point_count > 0u && sec->end_time_us != last_end_us) {
             last_end_us = sec->end_time_us;
-            const uint8_t tag = s_calib_tag.load();
-            if (tag != 0u) send_raw(now_us, *sec, ++raw_seq, tag);
             if (mapping && have_map) {
                 if (q_len == k_sector_queue) {  // full: drop the oldest
                     q_head = (q_head + 1u) % k_sector_queue;
@@ -242,10 +226,11 @@ void percept_task(void*) {
         if (have_map && s_src_p != nullptr && mapping && src_chunk == 0xFFFFu && now_us - last_src_us >= 1000000ull) {
             last_src_us = now_us;
             s_map.grid().source_cells(s_src_p);
+            s_map.grid().grown_cells(s_grow_p);
             src_chunk = 0u;
             ++src_seq;
         }
-        for (uint16_t k = 0u; k < 8u && src_chunk != 0xFFFFu; ++k) {
+        for (uint16_t k = 0u; k < 4u && src_chunk != 0xFFFFu; ++k) {  // layer 1 (source) and 3 (grown) together
             core::telem_map_grid rec{};
             if (!core::telem_fill_map_grid(s_src_p, k_cols, k_rows, k_cell_m, k_origin_x_m, k_origin_y_m, 1u, src_seq,
                                            src_chunk, rec, 1u)) {
@@ -253,6 +238,10 @@ void percept_task(void*) {
                 break;
             }
             (void)s_ch_percept.push(now_us, core::telem_record_type::map_grid, &rec, sizeof(rec));
+            if (core::telem_fill_map_grid(s_grow_p, k_cols, k_rows, k_cell_m, k_origin_x_m, k_origin_y_m, 1u, src_seq,
+                                          src_chunk, rec, 3u)) {
+                (void)s_ch_percept.push(now_us, core::telem_record_type::map_grid, &rec, sizeof(rec));
+            }
             ++src_chunk;
         }
 
@@ -280,8 +269,8 @@ void percept_task(void*) {
                 if (s_snap.grid[i] == static_cast<uint8_t>(perception::cell_state::cell_occupied)) ++occ;
             }
             char line[96];
-            std::snprintf(line, sizeof(line), "map: %" PRIu32 " occ, %" PRIu32 " sonar placed, %" PRIu32 " sectors", occ,
-                          s_sonar_placed, st.sectors);
+            std::snprintf(line, sizeof(line), "map: %" PRIu32 " occ, sonar %" PRIu32 " placed %" PRIu32 " grew", occ,
+                          s_sonar_placed, s_sonar_grown);
             (void)s_ch_percept.push_text(now_us, line);
             std::snprintf(line, sizeof(line), "skipped: no pose %" PRIu32 " turn %" PRIu32 " q drop %" PRIu32,
                           st.points_no_pose, st.points_turning, q_dropped);

@@ -41,12 +41,11 @@ uint8_t s_loc_sonar_echoes[k_sonars];
 uint8_t s_loc_sonar_pings[k_sonars];
 
 std::atomic<bool> s_stby_want{false};
+std::atomic<uint32_t> s_btn1_taps{0u};
 std::atomic<uint32_t> s_btn2_taps{0u};
 std::atomic<uint32_t> s_btn2_holds{0u};
 std::atomic<bool> s_lidar_on{false};
 std::atomic<bool> s_sonar_on{false};
-std::atomic<uint8_t> s_calib_tag{0u};
-std::atomic<bool> s_calib_b{false};
 std::atomic<uint32_t> s_led_event{0u};
 std::atomic<bool> s_tasks_ok{true};
 std::atomic<bool> s_collect{false};

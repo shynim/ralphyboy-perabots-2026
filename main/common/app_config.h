@@ -52,15 +52,13 @@ inline constexpr uint64_t k_btn2_tap_max_us = 600000ull;     // released sooner 
 inline constexpr uint64_t k_btn2_hold_us = 1000000ull;       // held this long = confirm
 inline constexpr uint64_t k_spinup_min_us = 1500000ull;      // LiDAR motor on -> at least this before the run starts
 inline constexpr uint64_t k_spinup_timeout_us = 10000000ull; // rpm still out of band: give up, back to idle
-inline constexpr uint8_t k_task_count = 5u;                  // button 2 taps cycle 1..5 (4 = calib A, 5 = calib B)
-inline constexpr uint64_t k_calib_record_us = 5000000ull;    // calib A: one still recording (~20 LiDAR turns)
-// Calib B (sonars in a room corner): still (LiDAR finds the walls), slow spin in place, still.
-inline constexpr uint64_t k_calib_still_us = 3000000ull;
-inline constexpr uint64_t k_calib_after_us = 2000000ull;
-inline constexpr float k_calib_spin_radps = 0.30f;           // slow: a ping every ~6 deg per side sonar per turn
-inline constexpr float k_calib_spin_turns = 2.0f;            // two turns: the pings of the second fall between the first's
-inline constexpr float k_calib_spin_accel_radps2 = 1.0f;
-inline constexpr uint64_t k_calib_spin_timeout_us = 60000000ull;  // ~42 s expected: stuck wheels -> stop
+inline constexpr uint8_t k_task_count = 4u;                  // button 2 taps cycle 1..4 (4 = arm servo setup)
+// Task 4, arm servo setup (MG90S): pulse widths, 1500 us = 90 deg.
+inline constexpr uint8_t k_servo_poses = 5u;                 // grip retracted / gripped, lift down / neutral / up
+inline constexpr uint16_t k_servo_centre_us = 1500u;
+inline constexpr uint16_t k_servo_min_us = 600u;             // jog limits, inside the servo's own range
+inline constexpr uint16_t k_servo_max_us = 2400u;
+inline constexpr int k_servo_step_us = 30;                   // one tap, ~3 deg
 // Trial 1 v2 start: out of START on an arc (no turn on the spot near the walls: the open gripper sweeps 12.7 cm),
 // then one slow spin about 31 cm / 46 cm from the start walls, where each black wall is seen face-on within 0.5 m.
 inline constexpr float k_exit_straight_m = 0.06f;

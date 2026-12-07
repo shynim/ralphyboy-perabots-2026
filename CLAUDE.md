@@ -64,7 +64,7 @@ components/
   perabot_hal/        clock nvs uart i2c adc pcnt pwm capture rmt udp_link ota
   drivers/            expander imu sonar lidar motors encoders (driver_io.h = HAL interface aliases)
   perception/         occupancy occupancy_grid map_builder deskew scan_assembler cube_complete corner_fit sonar_fusion
-                      wall_fix sonar_placer (Trial 1 v2)
+                      wall_fix sonar_placer sonar_grow (Trial 1 v2)
   estimation/         pose_history pose_estimator
   control/            wheel_pi path_follower governor primitives trapezoid_profile
   planning/           astar start_exit escape
@@ -90,7 +90,7 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
 - Motors: TB6612 channel A = RIGHT, B = LEFT (handled in pins.h). Left encoder counts negative forward (`encoder_sign_left -1`). cpr 1430, rail 8 V, N20 motors. Motor ID: Km 0.120 m/s/V, bias 0.78 V, Tm 118 ms. wheel_pi kp 14.5 ki 2268; the "integral" is position error vs encoder distance. motor_driver reverses a wheel only past 0.8 V opposite.
 - Odometry: wheel diameters L 43.17 R 43.82 mm, track 121.2 (tape now 123 after the wheels moved: recalibrate), `imu_yaw_sign -1`; BNO085 heading trusted fully (10-turn spin square).
 - LiDAR: 250 rpm (band 230-270), blind < 15 cm, scan plane 7.8 cm (cubes 10 cm, black: echoes only near face-on), mapping only <= 0.5 m (`map_max_range_m`), a return needs 2 of its 4 neighbour beams within max(2 cm, 5 %) (`lidar_min_support`, ghosts dropped, shown grey); calibration A: black seen only face-on (< ~20 deg), never phantoms, reads ~1.3 % short, `lidar_point_time_offset_us` 18200, lidar_pose x 7 y 0 mm from the spin fit.
-- Sonars: 5 HC-SR04 (F, L, R, FL, FR), an echo = perpendicular distance to the nearest face within +-42 deg of the axis (calibration B), FR yaw -36 deg. v2 maps sonar only <= 0.15 m (`sonar_map_max_m`) via `sonar_placer` (needs rotation; still/straight = never placed).
+- Sonars: 5 HC-SR04 (F, L, R, FL, FR), an echo = perpendicular distance to the nearest face within +-42 deg of the axis (calibration B), FR yaw -36 deg. v2 maps sonar only <= 0.15 m (`sonar_map_max_m`) via `sonar_placer` (needs rotation; still/straight = never placed). `sonar_grow` (7 Dec): confirmed echoes, driving or still, may only ENLARGE an obstacle already sensed (anchor in the cone, face through it at the echo distance), max 5 cm past sensed cells, 5 pings per cell, never create / shrink; dashboard record 47 layer 3 (magenta).
 - Touch buttons: MCP23017 B6 = button 1, B7 = button 2, active high (confirmed). WS2812 chain on GPIO 42: 2 setup LEDs + a colour-sensor LED to be soldered; `pins.h` indices (0 colour sensor, 1 task LED) are NOT verified: the self-test (button 1 short touch) shows index 0 red, 1 green, 2 blue: ask the user which is which.
 - Partition table changes need one cable flash; otherwise flash over OTA (the cable is unreliable).
 
@@ -104,20 +104,19 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
   + scan +-50 deg. No cube completion: map copy + no-go stamps -> inflate 7 cm (2.5 cm cells: 7 = 6 cm, 8 = 9 cm; 5 cm < half width) -> A* (unknown +5 % only: explore) -> `smooth_path`.
   Dashboard (fw-sync): red mapped points, grey far points, cyan placed sonar, yellow no-cross outline, path.
 - Never stop: failures -> phase recover (stand, `plan_escape`, legs, replan); probe stops leave a no-go disc; a failed plan retries at once with turn room 95 then 90 mm (margin stays 7 cm); path > 45 deg off the nose -> aim phase; 2 failed plans -> scan +-45 deg, 3+ -> 360. Only ABORT, dir fault or no LiDAR points halt. Speeds: path 0.12 m/s, turns 0.6 rad/s, front sonars slow it below 0.35 m (rate limited, no stutter).
-- Phases (telemetry numbers): waiting 0 rest 1 localise 2 locating 3 map 4 exit 5 look 6 spin 7 plan 8 drive 9 door 10 settle 11 done 12 halted 13 recover 14 aim 15 scan 16 calib 17. Tasks 4/5 = calibration A (raw LiDAR, `tools/lidar_trust.py`) / B (corner sonar spin, `tools/sonar_trust.py`).
+- Phases (telemetry numbers): waiting 0 rest 1 localise 2 locating 3 map 4 exit 5 look 6 spin 7 plan 8 drive 9 door 10 settle 11 done 12 halted 13 recover 14 aim 15 scan 16 servo 17. Task 4 = arm servo setup (MG90S on 5 V, `ctrl/ctrl_servo.cpp`; lift up blocks the LiDAR, so rest at neutral; positions measured 7 Dec: `tuning.h` `servo_*_us`; no arm driver yet). Sensor calibrations A/B were removed from the firmware 7 Dec (in git up to 4f5e46c; `tools/*_trust.py` kept).
 - Last v1 floor run 20261206_100150: goal reached (end -0.3, -1.2 mm), 7 replans, 1 recovery.
 - Internal RAM is tight in the debug build: from the LED build (6 Dec 14:19) CTRL, created last, silently failed to
   start (no CTRL loop stats in the logs = this). Now CTRL is created second, every create is checked (TELEM text
   "boot: tasks ok, iram N free" ~3 s after boot; a missing task = fast red blink on index 0), PERCEPT + PLAN stacks
   are in PSRAM (`xTaskCreatePinnedToCoreWithCaps`). Fix confirmed on the robot 6 Dec (f1286dc).
 - Memory: map buffers in PSRAM (heap_caps_malloc in app_main); debug build DIRAM ~19.6 KB free, normal ~71 KB. A* came_from is int16.
-- OPEN: real arena wall colour/height; sonar beam model / far-echo phantoms next to walls; endless recover if the goal is unreachable (by design); the start look-around is still a 360.
+- Arena walls: black, 10 cm high (user, 7 Dec; LiDAR plane 7.8 cm, seen face-on only like the cubes). OPEN: sonar beam model / far-echo phantoms next to walls; endless recover if the goal is unreachable (by design); the start look-around is still a 360.
 
 ## Known deviations / cleanup candidates (raise them with the user, don't fix unasked)
 - IDF 6.1.1 vs the doc's 5.5.6; snake_case vs PascalCase; LiDAR 250 rpm vs 300; HAL component named `perabot_hal`.
 - WiFi telemetry + OTA are NOT in the arch doc (UART TELEM only). Debug-only: `CONFIG_PERABOT_TELEM_WIFI` set only by `sdkconfig.debug`, built in `build_debug/` by `tools/debug.sh` (a bare `idf.py -B build_debug` reconfigures it radio-free: always use the script). Hotspot creds in git-ignored `sdkconfig.wifi` (never commit it). The normal `build/` has zero WiFi code (check with nm): the robot can't use radio at the venue.
 - Committed `.exe`s and `__pycache__` (never commit `tools/__pycache__/`); `test.py` belongs in `tools/`.
-- `EspPwmOutput`: LEDC timer = channel % 4, so servo-lift ch 4 shares timer 0 with the left motor (50 Hz vs 20 kHz), and `set_duty` after `force_low_immediate` re-inits at 20 kHz. Fix before the arm bench.
 - QTR edge-IRQ path (`inject_test_fall`) is unlocked/non-IRAM: fix when the line driver is written (the sonar capture path was fixed 4 Dec).
 - Governor is direction-blind (any sensor <= 14 cm latches a stop, < 35 cm scales to 20 %): unused, needs a redesign.
 - Bench tasks use `vTaskDelay` loops, not GPTimer + notify: `system/` must use GPTimer.

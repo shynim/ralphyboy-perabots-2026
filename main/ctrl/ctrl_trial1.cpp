@@ -88,9 +88,7 @@ void ctrl_loop::halt(uint64_t now_us, const char* why) noexcept {
     s_driving.store(false);
     s_mapping.store(false);
     s_collect.store(false);
-    s_calib_tag.store(0u);
-    calib_until_us_ = 0ull;
-    spin_step_ = 0u;
+    servo_release();
     s_motors.safe();
     motors_on(false);
     (void)s_ch_ctrl.push_text(now_us, why);
@@ -256,6 +254,9 @@ void ctrl_loop::sequence() noexcept {
     const bool tapped = taps != taps_seen_;
     const bool held = holds != holds_seen_;
     taps_seen_ = taps;
+    const uint32_t taps1 = s_btn1_taps.load();
+    const bool tapped1 = taps1 != btn1_taps_seen_;  // used by the servo setup only
+    btn1_taps_seen_ = taps1;
     holds_seen_ = holds;
     const bool idle = ph_ == bench_phase::waiting || ph_ == bench_phase::done || ph_ == bench_phase::halted;
     const bool spinning_up = spinup_since_us_ != 0ull;
@@ -264,8 +265,8 @@ void ctrl_loop::sequence() noexcept {
         s_lidar_on.store(false);
         s_sonar_on.store(false);
     }
-    if (ph_ == bench_phase::calib) {
-        calib_step(tapped, held);
+    if (ph_ == bench_phase::servo) {
+        servo_step(tapped1, tapped, held);
     } else if (idle) {
         task_select(tapped, held, spinning_up);
     } else {
@@ -277,8 +278,7 @@ void ctrl_loop::task_select(bool tapped, bool held, bool spinning_up) noexcept {
     const uint64_t now_us = t_.now_us;
     if (!spinning_up && tapped) {
         task_sel_ = static_cast<uint8_t>(task_sel_ % k_task_count + 1u);
-        post_led_event((task_sel_ == 5u) ? led_event::task5
-                       : (task_sel_ == 4u) ? led_event::task4 : static_cast<led_event>(task_sel_));
+        post_led_event((task_sel_ == 4u) ? led_event::task4 : static_cast<led_event>(task_sel_));
         if (ph_ != bench_phase::waiting) enter(bench_phase::waiting, now_us);  // the old result's LED goes off
         char line[48];
         std::snprintf(line, sizeof(line), "task %u selected: hold button 2 to confirm", task_sel_);
@@ -290,9 +290,9 @@ void ctrl_loop::task_select(bool tapped, bool held, bool spinning_up) noexcept {
         } else if (s_ota.busy()) {
             post_led_event(led_event::refused);
             (void)s_ch_ctrl.push_text(now_us, "OTA upload running: no start");
-        } else if (task_sel_ == 4u || task_sel_ == 5u) {
+        } else if (task_sel_ == 4u) {
             post_led_event(led_event::confirm);
-            calib_start(task_sel_);
+            servo_start();
         } else if (task_sel_ != 1u) {
             post_led_event(led_event::confirm);
             char line[48];
