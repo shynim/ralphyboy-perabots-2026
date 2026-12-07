@@ -131,7 +131,9 @@ inline constexpr size_t k_sonar_keep = 16u;               // pings per sonar kep
 
 // Trial 1 v2 mapping (PERCEPT).
 inline constexpr float k_far_show_m = 2.5f;               // LiDAR points beyond the mapped range: shown up to this
-inline constexpr int16_t k_sonar_place_weight = 3;        // a placed sonar point (2 placements = occupied, like LiDAR)
+// A placed sonar point is an obstacle at once: the placer already needs 4 agreeing pings from different headings
+// (run 7 Dec 135021: two placements on one box landed in different cells, so neither counted).
+inline constexpr int16_t k_sonar_place_weight = tuning::map_occupied_evidence;
 // Ultrasonic mapping and safety.
 inline constexpr float k_sonar_map_max_turn_radps = 0.5f;
 // Trial 1 v2 probe: a confirmed F / FL / FR echo this close (sensor to face) while driving: stop and turn +-50 deg

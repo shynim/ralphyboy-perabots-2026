@@ -100,8 +100,8 @@ void take_ping(uint64_t now_us, const sonar_ping& ping, bool map_it) {
     const perception::sonar_place pl =
         s_placer.add(smp.sensor_id, echo ? smp.range_m : NAN, ping.sx_m, ping.sy_m, ping.axis_rad, smp.timestamp_us);
     if (!pl.echo) return;
-    // Growth of an obstacle the map already has: confirmed echoes, driving or still (not turning fast: pose error).
-    if (map_it && ping.confirmed && std::fabs(ping.turn_rate_radps) <= tuning::map_max_turn_rate_radps) {
+    // Growth of an obstacle the map already has: repeated echoes, driving or still (not turning fast: pose error).
+    if (map_it && ping.streak >= tuning::sonar_grow_min_streak && std::fabs(ping.turn_rate_radps) <= tuning::map_max_turn_rate_radps) {
         const perception::sonar_grow_result gr =
             perception::grow_from_echo(s_map.grid(), ping.sx_m, ping.sy_m, ping.axis_rad, smp.range_m, s_grow_prm);
         if (gr.cells > 0u) ++s_sonar_grown;

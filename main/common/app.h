@@ -113,6 +113,7 @@ struct nogo_msg {
 struct sonar_ping {
     core::sonar_sample smp;
     bool confirmed;
+    uint8_t streak;  // agreeing echoes in a row (sonar_filter)
     float sx_m;
     float sy_m;
     float axis_rad;

@@ -212,24 +212,36 @@ void ctrl_loop::start_fix_spin(uint64_t now_us, const char* what) noexcept {
     look_spin(now_us, t_.pose, what);
 }
 
-void ctrl_loop::start_probe(uint64_t now_us, const core::pose& p, const char* why) noexcept {
+void ctrl_loop::nogo_at_echo(const core::pose& p, uint8_t sonar, float range_m) noexcept {
+    if (sonar >= k_sonars || !std::isfinite(range_m)) return;
+    const auto& sp = geometry::sonar_poses[sonar];
+    const float c = std::cos(p.angle_rad);
+    const float s = std::sin(p.angle_rad);
+    const float a = p.angle_rad + sp.yaw_rad;
+    nogo_msg m{++nogo_seq_, p.x_m + c * sp.x_m - s * sp.y_m + range_m * std::cos(a),
+               p.y_m + s * sp.x_m + c * sp.y_m + range_m * std::sin(a)};
+    s_nogo_mbox.write(m);
+}
+
+void ctrl_loop::start_probe(uint64_t now_us, const core::pose& p, uint8_t sonar, float range_m,
+                            const char* why) noexcept {
     s_driving.store(false);
     ++probes_;
     if (std::hypot(p.x_m - probe_x_, p.y_m - probe_y_) < k_probe_same_spot_m) {
-        // Probed here before and still blocked: the obstacle could not be placed. Mark the spot ahead.
-        nogo_msg m{++nogo_seq_, p.x_m + k_nogo_ahead_m * std::cos(p.angle_rad),
-                   p.y_m + k_nogo_ahead_m * std::sin(p.angle_rad)};
-        s_nogo_mbox.write(m);
+        // Probed here before and still blocked: the obstacle could not be placed. Mark where this sonar heard it.
+        nogo_at_echo(p, sonar, range_m);
         (void)s_ch_ctrl.push_text(now_us, "probe: same spot again, no-go mark");
     }
     probe_x_ = p.x_m;
     probe_y_ = p.y_m;
     start_scan(now_us, p, p.angle_rad, k_probe_half_rad);
+    probe_scan_ = true;
     (void)s_ch_ctrl.push_text(now_us, why);
 }
 
 void ctrl_loop::start_scan(uint64_t now_us, const core::pose& p, float centre_rad, float half_rad) noexcept {
     scan_half_rad_ = half_rad;
+    probe_scan_ = false;
     scan_leg_ = 0u;
     s_prim.start_turn_to(p, centre_rad - half_rad, k_recover_turn_radps, now_us, k_move_timeout_us);
     fresh_wheels();

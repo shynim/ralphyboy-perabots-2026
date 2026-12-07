@@ -147,13 +147,13 @@ inline constexpr float lidar_support_tol_rel = 0.05f;
 // face within ~+-40 deg of the axis, not the range along the axis).
 inline constexpr float sonar_map_max_m = 0.15f;
 inline constexpr float sonar_hear_half_rad = 0.733f;     // 42 deg: a face is heard this far off the axis (calib B 37-43)
-// Sonar growth (perception::sonar_grow, 7 Dec): confirmed echoes, driving or still, may enlarge an obstacle the map
-// already has (never create or shrink one). Kept low on purpose: each obstacle grows by at most sonar_grow_max_m, a
-// cell needs map_occupied_evidence / sonar_grow_weight pings (5), the anchor-to-face link is at most 8 cm.
-inline constexpr float sonar_grow_max_m = 0.05f;
-inline constexpr float sonar_grow_link_m = 0.08f;
-inline constexpr float sonar_grow_tol_m = 0.015f;
-inline constexpr int16_t sonar_grow_weight = 1;
+// Sonar growth (perception::sonar_grow, 7 Dec): a repeated echo (sonar_grow_min_streak pings agree), driving or still,
+// whose point on the axis is within sonar_grow_max_m of an obstacle the map already has grows it out to that point
+// (never from nothing, never shrinks). A cell needs map_occupied_evidence / sonar_grow_weight echoes (2).
+inline constexpr float sonar_grow_max_m = 0.06f;
+inline constexpr float sonar_grow_wall_tol_m = 0.025f;
+inline constexpr uint8_t sonar_grow_min_streak = 2u;
+inline constexpr int16_t sonar_grow_weight = 3;
 // 7a (5 Dec): rays grazing a BLACK cube's edge return the wall behind (no cube echo to fight back) and ate a mapped
 // cube in 6b-4 (6 cells -> 3, front face gone). Trial 1 cubes are fixed: once a cell is occupied, rays do not clear it.
 inline constexpr bool map_latch_occupied = true;

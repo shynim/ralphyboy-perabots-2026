@@ -164,7 +164,7 @@ void ctrl_loop::sonar_watch() noexcept {
                 std::snprintf(line, sizeof(line), "probe: sonar %s %d mm", k_sonar_names[id],
                               static_cast<int>(std::lround(d * 1000.0f)));
                 t_.running = false;
-                start_probe(now_us, pose, line);
+                start_probe(now_us, pose, id, d, line);
                 break;
             }
         }
@@ -194,6 +194,9 @@ void ctrl_loop::sonar_watch() noexcept {
             std::snprintf(line, sizeof(line), "guard: sonar %s %d mm", k_sonar_names[id],
                           static_cast<int>(std::lround(d * 1000.0f)));
             t_.running = false;
+            // A probe's sweep cut short: the box was not placed yet, so mark where this sonar hears it, else the
+            // replan sends the robot the same way again (run 7 Dec 135021).
+            if (ph_ == bench_phase::scan && probe_scan_) nogo_at_echo(pose, id, d);
             recover(now_us, pose, line, false);
             break;
         }

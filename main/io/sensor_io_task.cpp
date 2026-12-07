@@ -32,6 +32,7 @@ void take_sonar(const core::sonar_sample& smp, bool collecting) {
     const perception::sonar_reading rd =
         s_sonar_filter.update(id, echo ? smp.range_m : NAN, ping.sx_m, ping.sy_m, ping.axis_rad);
     ping.confirmed = rd.confirmed;
+    ping.streak = rd.streak;
     (void)s_sonar_ring.push(ping);
     s_sonar_mm[id].store(echo ? static_cast<uint32_t>(std::lround(smp.range_m * 1000.0f)) : 0u);
     s_sonar_streak[id].store(rd.streak);

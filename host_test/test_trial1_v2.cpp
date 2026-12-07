@@ -263,58 +263,37 @@ void test_noise_filter() {
                 occ(gx, gy), occ(hx, hy), mb.stats().points_lone);
     assert(face && !occ(gx, gy) && !occ(hx, hy));
 }
-// ---- sonar growth: a box x 0.40..0.50, y 0.50..0.60; the LiDAR saw only its front face (the row y 0.50..0.525).
-// The robot drives +y past it at x = 0.30; the R sonar (axis +x) hears the box's left face x = 0.40 (or its
-// corner). The face grows up along x = 0.40, at most 5 cm past the sensed cells; an echo with no obstacle nearby
-// grows nothing; a wall echo is ignored.
+// ---- sonar growth: the LiDAR found a small piece (2 cells) of a box at x 0.40..0.45, y 0.50..0.525. Pings landing
+// around it (within 6 cm) grow it out to them after 2 echoes; a ping far from it, on an empty map or at a wall
+// grows nothing; grown cells never anchor (repeating further out does not creep).
 void test_sonar_grow() {
     static perception::occupancy_grid g;
     assert(g.init(0.0f, 0.0f, 0.025f, 40u, 48u, true));
-    for (int k = 0; k < 4; ++k) {
-        for (int n = 0; n < 3; ++n) g.add_ray(0.45f, 0.30f, 0.4125f + 0.025f * k, 0.5125f);  // LiDAR returns
+    for (int n = 0; n < 3; ++n) {
+        g.add_ray(0.42f, 0.30f, 0.4125f, 0.5125f);
+        g.add_ray(0.42f, 0.30f, 0.4375f, 0.5125f);
     }
     perception::sonar_grow_params p{};
     p.field_w_m = 1.0f;
     p.field_l_m = 1.2f;
-    int grew = 0;
-    for (int k = 0; k <= 30; ++k) {
-        const float sy = 0.40f + 0.01f * static_cast<float>(k);
-        const float sx = 0.35f;
-        float r = NAN;
-        if (sy >= 0.50f && sy <= 0.60f) {
-            r = 0.40f - sx;  // the face, square on
-        } else {
-            const float cy = (sy < 0.50f) ? 0.50f : 0.60f;  // the nearer corner, if in the cone
-            if (std::fabs(std::atan2(cy - sy, 0.40f - sx)) <= 0.733f) r = std::hypot(0.40f - sx, cy - sy);
-        }
-        if (!std::isfinite(r)) continue;
-        for (int rep = 0; rep < 2; ++rep) {  // 2 pings per step
-            const perception::sonar_grow_result gr = perception::grow_from_echo(g, sx, sy, 0.0f, r, p);
-            grew += gr.cells > 0u ? 1 : 0;
-        }
-    }
-    int grown = 0;
-    int bad = 0;
-    for (int r = 0; r < 48; ++r) {
-        for (int c = 0; c < 40; ++c) {
-            if (g.state(c, r) != perception::cell_state::cell_occupied || g.fixed(c, r) || g.sensed(c, r)) continue;
-            ++grown;
-            const float x = (c + 0.5f) * 0.025f;
-            const float y = (r + 0.5f) * 0.025f;
-            if (x < 0.40f || x > 0.425f || y < 0.525f || y > 0.525f + 0.05f + 0.0125f) ++bad;
-            if (std::getenv("GROW_DUMP")) std::printf("  grown (%.4f, %.4f)\n", x, y);
-        }
-    }
-    std::printf("sonar grow: %d echoes grew, %d cells grown along the side face, %d out of place\n", grew, grown, bad);
-    assert(grown >= 1 && grown <= 3 && bad == 0);
-
-    // No obstacle near: an echo grows nothing. A wall at the echo's distance: ignored.
+    auto occ = [&](float x, float y) {
+        int c = 0;
+        int r = 0;
+        assert(g.world_to_cell(x, y, c, r));
+        return g.state(c, r) == perception::cell_state::cell_occupied;
+    };
+    // A sonar at (0.30, 0.555) looking +x: the echo point (0.41, 0.555) is ~3 cm above the piece.
+    const perception::sonar_grow_result a = perception::grow_from_echo(g, 0.30f, 0.555f, 0.0f, 0.11f, p);
+    assert(a.anchored && a.cells >= 1u && !occ(0.41f, 0.555f));  // one echo is not enough
+    (void)perception::grow_from_echo(g, 0.30f, 0.555f, 0.0f, 0.11f, p);
+    assert(occ(0.41f, 0.555f) && occ(0.41f, 0.53f));
+    // 5 cm further out than the grown cell (8 cm from the sensed piece): nothing, however often.
+    for (int k = 0; k < 5; ++k) assert(!perception::grow_from_echo(g, 0.30f, 0.605f, 0.0f, 0.11f, p).anchored);
     static perception::occupancy_grid e;
     assert(e.init(0.0f, 0.0f, 0.025f, 40u, 48u, true));
-    const perception::sonar_grow_result a = perception::grow_from_echo(e, 0.5f, 0.5f, 0.0f, 0.10f, p);
-    const perception::sonar_grow_result w = perception::grow_from_echo(g, 0.10f, 0.80f, core::k_pi, 0.10f, p);
-    std::printf("sonar grow: empty map anchored %d cells %u; wall echo wall %d\n", a.anchored, a.cells, w.wall);
-    assert(!a.anchored && a.cells == 0u && w.wall);
+    assert(!perception::grow_from_echo(e, 0.5f, 0.5f, 0.0f, 0.10f, p).anchored);
+    assert(perception::grow_from_echo(g, 0.10f, 0.80f, core::k_pi, 0.10f, p).wall);
+    std::printf("sonar grow: ping 3 cm off the piece grew it after 2 echoes; far / empty / wall pings grew nothing\n");
 }
 }  // namespace
 

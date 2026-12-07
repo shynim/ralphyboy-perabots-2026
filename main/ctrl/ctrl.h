@@ -88,7 +88,9 @@ private:
     void start_exit(uint64_t now_us) noexcept;
     void start_fix_spin(uint64_t now_us, const char* what) noexcept;
     // A confirmed echo right ahead while driving: stop, turn +-k_probe_half_rad (sonar_placer maps it), replan.
-    void start_probe(uint64_t now_us, const core::pose& p, const char* why) noexcept;
+    void start_probe(uint64_t now_us, const core::pose& p, uint8_t sonar, float range_m, const char* why) noexcept;
+    // A no-go mark where sonar `sonar` heard an echo range_m away (on its axis): PLAN keeps the path off it.
+    void nogo_at_echo(const core::pose& p, uint8_t sonar, float range_m) noexcept;
     // Scan: turn to centre - half, sweep to centre + half, then plan.
     void start_scan(uint64_t now_us, const core::pose& p, float centre_rad, float half_rad) noexcept;
     size_t take_path(const plan_msg& pm) noexcept;
@@ -137,6 +139,7 @@ private:
     float probe_x_ = 1e3f;         // where the last probe was (same spot again: no-go mark)
     float probe_y_ = 1e3f;
     uint32_t probes_ = 0u;
+    bool probe_scan_ = false;      // the scan running is a probe's (a guard stop marks its echo)
     size_t path_n_ = 0u;           // points in s_path_x/y (the path being aimed at / followed)
     float slow_f_ = 1.0f;          // sonar slow-down factor, rate limited
 
