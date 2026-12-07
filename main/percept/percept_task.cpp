@@ -117,10 +117,113 @@ void take_ping(uint64_t now_us, const sonar_ping& ping, bool map_it) {
 
 }  // namespace
 
+// ---- Calibration bench "maze look" (task 4, Trial 2 step 2): the robot stands still. Every valid LiDAR point up to
+// 3 m goes to the dashboard (tag 0; no map, no ghost filter), and a report (button 1) gives, over 2 s, the distance
+// from the robot centre to what is straight ahead / left / behind / right (beams within +-3 deg, median), how many of
+// those beams gave a return, and the returns per range band.
+constexpr float k_look_show_m = 3.0f;
+constexpr float k_look_half_rad = 3.0f * core::k_deg_to_rad;
+constexpr size_t k_look_keep = 96u;
+constexpr uint64_t k_look_window_us = 2000000ull;
+constexpr const char* k_look_dirs[4] = {"ahead", "left", "behind", "right"};
+struct look_dir {
+    float v[k_look_keep];
+    uint16_t n;
+    uint16_t beams;
+};
+look_dir s_look[4];             // PERCEPT only
+uint32_t s_look_bands[5];       // returns < 0.5, < 1, < 1.5, < 2.5, >= 2.5 m
+uint64_t s_look_until_us = 0u;  // a report is collecting until then (0 = none)
+
+void look_sector(uint64_t now_us, const core::lidar_sector& sec, uint8_t seq) {
+    core::pose p{};
+    if (!s_hist.newest(p)) return;
+    const auto& lp = geometry::lidar_pose;
+    const float c = std::cos(p.angle_rad);
+    const float s = std::sin(p.angle_rad);
+    const float lx = p.x_m + c * lp.x_m - s * lp.y_m;
+    const float ly = p.y_m + s * lp.x_m + c * lp.y_m;
+    const bool collecting = s_look_until_us != 0u;
+    core::telem_lidar_points rec{};
+    rec.sector_seq = seq;
+    rec.tag = 0u;
+    rec.t_us = static_cast<uint32_t>(sec.end_time_us);
+    for (size_t i = 0u; i < sec.point_count && i < tuning::max_sector_points; ++i) {
+        const float r = sec.range_m[i];
+        const float a = sec.angle_rad[i];
+        const bool valid = (sec.flags[i] & 0x01u) != 0u && std::isfinite(r) && r >= tuning::lidar_min_range_m &&
+                           r <= tuning::lidar_max_range_m;
+        if (collecting) {
+            for (uint8_t d = 0u; d < 4u; ++d) {
+                if (std::fabs(core::wrap_angle_rad(a - static_cast<float>(d) * core::k_half_pi)) > k_look_half_rad) continue;
+                look_dir& ld = s_look[d];
+                if (ld.beams < 0xFFFFu) ++ld.beams;
+                if (!valid || ld.n >= k_look_keep) continue;
+                const float rx = lp.x_m + r * std::cos(a);  // robot frame
+                const float ry = lp.y_m + r * std::sin(a);
+                ld.v[ld.n++] = (d == 0u) ? rx : (d == 1u) ? ry : (d == 2u) ? -rx : -ry;
+            }
+            if (valid) ++s_look_bands[(r < 0.5f) ? 0 : (r < 1.0f) ? 1 : (r < 1.5f) ? 2 : (r < 2.5f) ? 3 : 4];
+        }
+        if (!valid || r > k_look_show_m) continue;
+        const float wa = p.angle_rad + a;
+        rec.xy_mm[2u * rec.count] = static_cast<int16_t>(std::lround((lx + r * std::cos(wa)) * 1000.0f));
+        rec.xy_mm[2u * rec.count + 1u] = static_cast<int16_t>(std::lround((ly + r * std::sin(wa)) * 1000.0f));
+        if (++rec.count == 10u) {
+            (void)s_ch_percept.push(now_us, core::telem_record_type::lidar_points, &rec, sizeof(rec));
+            rec.count = 0u;
+        }
+    }
+    if (rec.count > 0u) (void)s_ch_percept.push(now_us, core::telem_record_type::lidar_points, &rec, sizeof(rec));
+}
+
+// Starts a report on request, prints it when its window is over.
+void look_tick(uint64_t now_us, uint32_t& req_seen) {
+    const uint32_t req = s_look_report_req.load();
+    if (req != req_seen) {
+        req_seen = req;
+        for (look_dir& ld : s_look) {
+            ld.n = 0u;
+            ld.beams = 0u;
+        }
+        for (uint32_t& b : s_look_bands) b = 0u;
+        s_look_until_us = now_us + k_look_window_us;
+    }
+    if (s_look_until_us == 0u || now_us < s_look_until_us) return;
+    s_look_until_us = 0u;
+    char line[80];
+    for (uint8_t d = 0u; d < 4u; ++d) {
+        look_dir& ld = s_look[d];
+        for (uint16_t i = 1u; i < ld.n; ++i) {  // insertion sort for the median
+            const float v = ld.v[i];
+            uint16_t j = i;
+            for (; j > 0u && ld.v[j - 1u] > v; --j) ld.v[j] = ld.v[j - 1u];
+            ld.v[j] = v;
+        }
+        const unsigned pct = (ld.beams > 0u) ? static_cast<unsigned>(100u * ld.n / ld.beams) : 0u;
+        if (ld.n == 0u) {
+            std::snprintf(line, sizeof(line), "lid %s none /%u", k_look_dirs[d], ld.beams);
+        } else {
+            std::snprintf(line, sizeof(line), "lid %s %d (%d-%d) %u%%/%u", k_look_dirs[d],
+                          static_cast<int>(std::lround(ld.v[ld.n / 2u] * 1000.0f)),
+                          static_cast<int>(std::lround(ld.v[0] * 1000.0f)),
+                          static_cast<int>(std::lround(ld.v[ld.n - 1u] * 1000.0f)), pct, ld.beams);
+        }
+        (void)s_ch_percept.push_text(now_us, line);
+        std::printf("%s\n", line);
+    }
+    std::snprintf(line, sizeof(line), "lid n .5:%u 1:%u 1.5:%u 2.5:%u +:%u",
+                  static_cast<unsigned>(s_look_bands[0]), static_cast<unsigned>(s_look_bands[1]),
+                  static_cast<unsigned>(s_look_bands[2]), static_cast<unsigned>(s_look_bands[3]),
+                  static_cast<unsigned>(s_look_bands[4]));
+    (void)s_ch_percept.push_text(now_us, line);
+    std::printf("%s\n", line);
+}
+
 bool percept_alloc_buffers() {
     s_src_p = static_cast<uint8_t*>(heap_caps_malloc(tuning::max_grid_cells, MALLOC_CAP_SPIRAM));
     s_grow_p = static_cast<uint8_t*>(heap_caps_malloc(tuning::max_grid_cells, MALLOC_CAP_SPIRAM));
-    return s_src_p != nullptr && s_grow_p != nullptr;
+    return s_src_p != nullptr && s_grow_p != nullptr && percept_maze_alloc();
 }
 
 void percept_task(void*) {
@@ -151,6 +254,7 @@ void percept_task(void*) {
     spp.hear_half_rad = tuning::sonar_hear_half_rad;
     s_placer.set_params(spp);
     s_placer.reset();
+    uint32_t look_req_seen = s_look_report_req.load();
 
     for (;;) {
         (void)xTaskDelayUntil(&wake, ticks_at_least_one(k_percept_period_ms));
@@ -198,8 +302,14 @@ void percept_task(void*) {
                 }
                 s_queue[(q_head + q_len) % k_sector_queue] = *sec;
                 ++q_len;
+            } else if (!mapping && s_look_on.load()) {
+                look_sector(now_us, *sec, ++sector_seq);
+            } else if (!mapping && s_maze_on.load()) {
+                percept_maze_sector(now_us, *sec, ++sector_seq);
             }
         }
+        look_tick(now_us, look_req_seen);
+        percept_maze_tick(now_us);
 
         // Map the sectors whose poses all exist now.
         while (q_len > 0u && mapping && have_map) {
@@ -217,7 +327,11 @@ void percept_task(void*) {
         // Sonar pings (the ring is always drained).
         sonar_ping ping{};
         while (s_sonar_ring.pop(ping)) {
-            if (mapping && have_map) take_ping(now_us, ping, true);
+            if (mapping && have_map) {
+                take_ping(now_us, ping, true);
+            } else if (s_maze_on.load()) {
+                percept_maze_ping(now_us, ping);
+            }
         }
         flush_echoes(now_us, 0u);
         flush_echoes(now_us, 1u);

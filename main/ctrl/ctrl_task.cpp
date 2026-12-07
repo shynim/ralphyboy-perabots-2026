@@ -111,7 +111,8 @@ void ctrl_loop::sense() noexcept {
     core::imu_sample fresh{};
     if (s_imu_mbox.read(fresh)) imu_ = fresh;
     if (t_.now_us - imu_.timestamp_us > timing::stale_imu_us) imu_.status = core::sample_status::stale;
-    t_.pose = s_est.step(t_.dt_s, t_.ws, imu_, nullptr, t_.now_us);
+    t_.pose = s_est.step(t_.dt_s, t_.ws, imu_, corr_pending_ ? &corr_ : nullptr, t_.now_us);
+    corr_pending_ = false;
     s_hist.push(t_.pose);
     if (localised_) trail_add(t_.pose);
     turned_rad_ += core::wrap_angle_rad(t_.pose.angle_rad - prev_yaw_rad_);
@@ -128,7 +129,8 @@ void ctrl_loop::step_primitive() noexcept {
     const bench_phase ph = ph_;
     t_.moving_phase = (ph == bench_phase::exit || ph == bench_phase::spin || ph == bench_phase::drive ||
                        ph == bench_phase::door || (ph == bench_phase::recover && rec_step_ == 2u) ||
-                       (ph == bench_phase::aim && aim_leg_ == 0u) || ph == bench_phase::scan) &&
+                       (ph == bench_phase::aim && aim_leg_ == 0u) || ph == bench_phase::scan ||
+                       ph == bench_phase::maze_turn || ph == bench_phase::maze_drive) &&
                       !t_.step_done;
     if (t_.moving_phase) {
         t_.po = s_prim.step(t_.pose, t_.dt_s, t_.now_us);

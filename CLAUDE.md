@@ -62,15 +62,17 @@ components/
   config/include/     pins.h geometry.h tuning.h timing.h        (header-only)
   core/include/       types.h units.h mailbox.h triple_buffer.h spsc_ring.h crc.h telem.h (header-only)
   perabot_hal/        clock nvs uart i2c adc pcnt pwm capture rmt udp_link ota
-  drivers/            expander imu sonar lidar motors encoders (driver_io.h = HAL interface aliases)
+  drivers/            expander imu sonar lidar motors encoders colour (driver_io.h = HAL interface aliases)
   perception/         occupancy occupancy_grid map_builder deskew scan_assembler cube_complete corner_fit sonar_fusion
                       wall_fix sonar_placer sonar_grow (Trial 1 v2)
   estimation/         pose_history pose_estimator
   control/            wheel_pi path_follower governor primitives trapezoid_profile
-  planning/           astar start_exit escape
+  planning/           astar start_exit escape maze_model turns
 host_test/            test_*.cpp standalone mains (+ old Windows .exe)
 ```
-**Not written yet:** drivers `line colour pixels arm ui`; perception `wall_fit tiles`; planning `maze_model explorer turns board_solver line_graph`; `mission/`, `system/`, `host_test/CMakeLists.txt`. Old `trial1_runner` (removed 3 Dec) is in git history for `mission/trial1`.
+Trial 2 (7 Dec): perception `maze_evidence` (per-segment walls + robust grid fit) `wall_fit` (maze lock);
+tools/maze_beams.py + host_test/replay_maze.cpp replay a run's beams vs the Figure 1 maze.
+**Not written yet:** drivers `line pixels arm ui`; perception `tiles`; planning `explorer board_solver line_graph`; `mission/`, `system/`, `host_test/CMakeLists.txt`. Old `trial1_runner` (removed 3 Dec) is in git history for `mission/trial1`.
 
 ## API index (public surface; grep the header for full args)
 **core/types.h** enums: `sample_status health_state robot_mode mission_state trial_id colour_class line_pattern primitive_type motion_status arm_state dir_state button_id button_event_type system_event_type device_id task_id`.
@@ -93,6 +95,11 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
 - Sonars: 5 HC-SR04 (F, L, R, FL, FR), an echo = perpendicular distance to the nearest face within +-42 deg of the axis (calibration B), FR yaw -36 deg. v2 maps sonar only <= 0.15 m (`sonar_map_max_m`) via `sonar_placer` (needs rotation; still/straight = never placed). `sonar_grow` (7 Dec, v2): an echo with 2 agreeing pings, driving or still, whose axis point is within 6 cm of a sensed obstacle grows it out to there (2 echoes per cell; never from nothing / shrinks; grown cells never anchor; wall echoes ignored); dashboard record 47 layer 3.
 - Touch buttons: MCP23017 B6 = button 1, B7 = button 2, active high (confirmed). WS2812 chain on GPIO 42: 2 setup LEDs + a colour-sensor LED to be soldered; `pins.h` indices (0 colour sensor, 1 task LED) are NOT verified: the self-test (button 1 short touch) shows index 0 red, 1 green, 2 blue: ask the user which is which.
 - Partition table changes need one cable flash; otherwise flash over OTA (the cable is unreliable).
+
+## Trial 2 (main/, task 2), 7 Dec
+Status, decisions and results: main/README.md (task 2) + auto-memory trial2-progress. Steps 0-4 done (lock, wall
+evidence, left-hand cell moves out of the exit); colour sensor parked (no papers yet). Home maze = rulebook Figure 1
+layout but ~25.8 x 25.6 cm pitch with segments up to 5 cm off their line. Next: step 5 explorer.
 
 ## Trial 1 bench (main/) behaviour, 6 Dec
 - Power-on: nothing runs (LiDAR motor off via `set_motor_enabled(false)`, sonars silent, LEDs off). Button 2 tap (< 0.6 s) cycles task 1 -> 2 -> 3, LED index 0 blinks red / green / blue; hold 1 s = confirm (double white blink, 3 red = refused). Task 1: LiDAR on, the run starts when rpm is in band (>= 1.5 s, gives up after 10 s); tasks 2/3 only confirm (not written). Done / halted -> LiDAR + sonars off. During a run index 0 shows the phase colour. Button 1: short = LED self-test, held 3 s while idle = boot the other OTA slot. **Works on the robot (6 Dec, f1286dc). Next: button 1 + LED index 1 (user will specify).**

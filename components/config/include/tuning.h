@@ -109,8 +109,18 @@ inline constexpr int16_t sonar_lidar_free_evidence = -3;  // a cell the LiDAR sa
 inline constexpr uint32_t qtr_max_pulse_us = 2500u;
 inline constexpr uint8_t qtr_junction_confirm_sweeps = 3u;
 inline constexpr uint8_t maze_wall_vote_threshold = 3u;
+// Trial 2 maze, from the step 2 bench (7 Dec, log 20261207_154630 + tape): white walls.
+// Sonars F / L / R all read ~10 mm short (L + R + 100 mm = 225 vs 245 tape; F 415 vs 425 tape from the axle): add this.
+inline constexpr float maze_sonar_bias_m = 0.010f;
+// LiDAR walls / openings only this close (user, 7 Dec): it saw past a wall 1.64 m away to something 2.68 m away.
+// At 0.43 m it read +4 mm vs the tape (0.9 %).
+inline constexpr float maze_lidar_max_m = 0.80f;
+// A beam passing through an edge says "open" only this close: a beam that rises over a 10 cm wall (scan plane 7.8 cm,
+// the LiDAR tips up slightly: forward walls vanished from ~0.75 m on 7 Dec) must not open a real wall.
+inline constexpr float maze_lidar_open_max_m = 0.60f;
 inline constexpr float colour_match_max_dist = 0.25f;
 inline constexpr uint8_t colour_agree_count_req = 2u;
+inline constexpr uint8_t colour_led_level = 255u;   // sensor LED brightness while reading (of 255)
 
 // ---------------------------------------------------------------------------
 // Fault thresholds, progress guards & buffer capacities

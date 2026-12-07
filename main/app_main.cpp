@@ -13,6 +13,7 @@ extern "C" void app_main(void) {
     s_dir_applied.set_critical_hooks(crit_enter, crit_exit, &s_mux);
     s_imu_mbox.set_critical_hooks(crit_enter, crit_exit, &s_mux);
     s_loc_mbox.set_critical_hooks(crit_enter, crit_exit, &s_mux);
+    s_maze_lock_mbox.set_critical_hooks(crit_enter, crit_exit, &s_mux);
     s_exit_mbox.set_critical_hooks(crit_enter, crit_exit, &s_mux);
     for (size_t i = 0u; i < k_sonars; ++i) {
         s_sonar_mm[i].store(0u);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace perabot::config::pins {
@@ -35,7 +36,7 @@ inline constexpr int enc_left_b_gpio = 39;        // PCNT unit 0 channel B (3.3V
 inline constexpr int enc_right_a_gpio = 40;       // PCNT unit 1 channel A (3.3V encoder)
 inline constexpr int enc_right_b_gpio = 41;       // PCNT unit 1 channel B (3.3V encoder)
 
-inline constexpr int rgb_chain_din_gpio = 42;     // RMT WS2812 data out: LED0=colour, LED1=task
+inline constexpr int rgb_chain_din_gpio = 42;     // RMT WS2812 data out: LED0/1 setup, LED2 colour sensor
 inline constexpr int uart0_tx_gpio = 43;          // Console / bench log TX
 inline constexpr int uart0_rx_gpio = 44;          // Console / bench log RX
 
@@ -76,9 +77,11 @@ inline constexpr int ledc_ch_lidar_motor = 2;
 inline constexpr int ledc_ch_servo_grip = 3;
 inline constexpr int ledc_ch_servo_lift = 4;
 
-inline constexpr size_t rgb_chain_count = 2;
-inline constexpr size_t rgb_idx_colour_sensor = 0;
-inline constexpr size_t rgb_idx_task_led = 1;
+// Chain order confirmed by the user 7 Dec: 0 and 1 = the 2 setup LEDs, 2 = the colour sensor's LED (LDR beside it).
+inline constexpr size_t rgb_chain_count = 3;
+inline constexpr size_t rgb_idx_task_led = 0;       // the setup / state LED (task select, phase colour)
+inline constexpr size_t rgb_idx_colour_sensor = 2;
+static_assert(rgb_idx_colour_sensor < rgb_chain_count && rgb_idx_task_led < rgb_chain_count, "LED index past the chain");
 
 // ---------------------------------------------------------------------------
 // MCP23017 expander (0x20) port A and port B bit assignments

@@ -99,8 +99,9 @@ inline constexpr float qtr_axle_forward_m = 0.073f;  // CAD sensor row (5 Dec), 
 inline constexpr float qtr_lateral_offset_m = 0.0f;
 inline constexpr float qtr_pitch_m = 0.009525f;  // 0.375 in QTR-8RC sensor pitch
 
-inline constexpr float colour_sensor_x_m = 0.050f;
-inline constexpr float colour_sensor_y_m = 0.0f;
+// Colour sensor (LDR + WS2812 index 2) under the robot: 7 cm ahead of the axle, 2 cm right (user, 7 Dec; y is left).
+inline constexpr float colour_sensor_x_m = 0.070f;
+inline constexpr float colour_sensor_y_m = -0.020f;
 
 // ---------------------------------------------------------------------------
 // Arena dimensions & cell geometry
@@ -134,6 +135,9 @@ inline constexpr uint8_t trial1_grid_rows = 99u;
 inline constexpr float footprint_front_m = 0.090f;
 inline constexpr float footprint_rear_m = 0.105f;
 inline constexpr float footprint_half_width_m = 0.072f;
+// Gripper retracted (the maze): the farthest point from the axle centre, i.e. the radius swept by a spin on the
+// spot, is 94 mm (user, 7 Dec). A cell centre is 119 mm from its walls: 25 mm to spare when spinning centred.
+inline constexpr float spin_radius_retracted_m = 0.094f;
 // 2.5 cm cells, so only steps exist: 0.09 / 0.08 = 0.075 + corners; 0.075 = 3 cells on the axes; 0.070 (= 0.060)
 // = 5 x 5 without its corners; 0.050 = 2 cells, less than the 72 mm half width (would plan into things).
 inline constexpr float trial1_obstacle_inflation_m = 0.070f;
@@ -145,6 +149,18 @@ inline constexpr float maze_cell_pitch_m = 0.250f;
 inline constexpr float maze_clear_width_m = 0.238f;
 inline constexpr float maze_half_cell_m = 0.119f;
 inline constexpr float maze_wall_height_m = 0.100f;
+inline constexpr float maze_wall_thick_m = 0.012f;
+// Maze grid in the Trial 1 frame (Figure 1; approx, the maze lock fits the real walls): cell (c, r) spans
+// x0 + c * pitch .. + pitch (wall centrelines), y0 + r * pitch .. + pitch. c 0..3 along +x (away from Section 1),
+// r 8 = the entry row at the Trial 1 door (y 2.095 .. 2.345), so y0 = 2.095 - 8 * 0.25. x0: the maze centred in
+// Section 2 (1.22 .. 2.44) -> 1.33. Measure both on the real maze.
+inline constexpr float maze_origin_x_m = 1.330f;
+inline constexpr float maze_origin_y_m = 0.095f;
+// Fixed as in Figure 1 (user, 7 Dec): enter the top-left cell moving +x, leave the bottom-right cell moving +x.
+inline constexpr uint8_t maze_entry_col = 0u;
+inline constexpr uint8_t maze_entry_row = 8u;
+inline constexpr uint8_t maze_exit_col = 3u;
+inline constexpr uint8_t maze_exit_row = 0u;
 
 inline constexpr uint8_t board_cols = 3u;
 inline constexpr uint8_t board_rows = 3u;

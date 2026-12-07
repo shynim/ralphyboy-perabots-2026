@@ -53,6 +53,10 @@ private:
     uint64_t slip_accum_us_{0};
     uint32_t last_applied_corr_seq_{0};
     bool has_applied_corr_{false};
+    // What is left of the newest correction: applied in clamped steps, one per tick, until none is left.
+    float corr_left_dx_m_{0.0f};
+    float corr_left_dy_m_{0.0f};
+    float corr_left_da_rad_{0.0f};
 };
 
 }  // namespace perabot::estimation

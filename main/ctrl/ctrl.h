@@ -61,7 +61,24 @@ private:
     void take_plans() noexcept;
     void next_step() noexcept;
 
-    // ---- task 4: arm servo setup (ctrl_servo.cpp)
+    // ---- task 4: colour sensor bench (ctrl_calib.cpp)
+    void calib_start() noexcept;
+    void calib_step(bool tapped1, bool tapped2, bool held) noexcept;
+    void calib_mode(uint8_t mode) noexcept;
+
+    // ---- task 2, Trial 2 (ctrl_trial2.cpp)
+    void maze_start() noexcept;
+    void maze_step(bool tapped1, bool tapped2, bool held) noexcept;
+    void maze_end(const char* why) noexcept;
+    void maze_take_lock() noexcept;
+    void maze_decide() noexcept;              // at a cell centre: the next cell (left-hand rule), turn or drive
+    void maze_drive_to(int c, int r) noexcept;
+    void maze_move_done(bool ok) noexcept;    // from next_step
+    void maze_sonar_fixes() noexcept;         // driving: pose corrections from the L / R / F sonars and known walls
+    bool maze_sonar_fix(uint8_t id, float range_m, int max_cells, float& res_m) noexcept;
+    void sonar_report() noexcept;
+
+    // ---- arm servo setup (ctrl_servo.cpp, not reachable)
     void servo_start() noexcept;
     void servo_step(bool minus, bool plus, bool held) noexcept;
     void servo_prompt() noexcept;
@@ -109,7 +126,42 @@ private:
     uint32_t holds_seen_ = 0u;
     uint64_t spinup_since_us_ = 0ull;  // task 1 confirmed, waiting for the LiDAR rpm
 
-    // Arm servo setup (task 4).
+    // Calibration bench (task 4): mode 0 = maze look, 1 = colour trace; the sonar report being collected.
+    static constexpr uint8_t k_calib_keep = 24u;
+    uint8_t calib_mode_ = 0u;
+    uint32_t maze_lock_seen_ = 0u;  // the last maze lock CTRL took from PERCEPT
+
+    // Task 2 cell moves (ctrl_trial2.cpp). Cell (-1, entry row) = the entry marker, outside the maze.
+    maze_view mv_{};                  // CTRL's copy of PERCEPT's newest view
+    uint32_t maze_view_floor_ = 0u;   // views up to this seq are from before the last lock
+    bool maze_go_ = false;            // button 2 tap: moving (else standing)
+    uint64_t maze_locked_us_ = 0ull;  // when the lock was applied (0 = not yet)
+    uint64_t maze_t0_us_ = 0ull;      // go pressed
+    int8_t maze_c_ = -1;
+    int8_t maze_r_ = 0;
+    uint8_t maze_h_ = 0u;             // heading4: 0 E, 1 N, 2 W, 3 S
+    int8_t maze_nc_ = 0;              // the cell being driven to
+    int8_t maze_nr_ = 0;
+    uint8_t maze_nh_ = 0u;
+    bool maze_leaving_ = false;       // driving out through the exit
+    uint16_t maze_cells_ = 0u;        // cells driven
+    uint64_t maze_wait_us_ = 0ull;    // deciding: waiting for unknown edges since (0 = not waiting)
+    uint32_t maze_ping_ms_[k_sonars]{};
+    int16_t maze_lat_mm_ = 0;         // this leg: last side-sonar residual, front residual, corrections
+    int16_t maze_fwd_mm_ = 0;
+    uint16_t maze_fixes_ = 0u;
+    float maze_px_[2]{};
+    float maze_py_[2]{};
+    // A pose correction for the next tick's estimator step (<= 4 mm: the estimator re-applies a clamped one).
+    core::pose_correction corr_{};
+    bool corr_pending_ = false;
+    uint64_t calib_sonar_until_us_ = 0ull;  // 0 = no sonar report running
+    uint32_t calib_sonar_ms_[k_sonars]{};
+    uint16_t calib_sonar_mm_[k_sonars][k_calib_keep]{};
+    uint8_t calib_sonar_n_[k_sonars]{};
+    uint8_t calib_sonar_miss_[k_sonars]{};
+
+    // Button 1 taps seen; arm servo setup state (not reachable).
     uint32_t btn1_taps_seen_ = 0u;
     uint8_t servo_step_ = 0u;      // 0 centred, 1..k_servo_poses jogging that pose, above = all saved
     uint16_t servo_grip_us_ = 0u;

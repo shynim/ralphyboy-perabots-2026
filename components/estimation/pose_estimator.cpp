@@ -38,6 +38,9 @@ void pose_estimator::init(const core::pose& initial_pose,
     slip_accum_us_ = 0;
     last_applied_corr_seq_ = 0;
     has_applied_corr_ = false;
+    corr_left_dx_m_ = 0.0f;
+    corr_left_dy_m_ = 0.0f;
+    corr_left_da_rad_ = 0.0f;
 }
 
 void pose_estimator::set_wheel_scale(float m_per_count_left, float m_per_count_right) noexcept {
@@ -164,26 +167,28 @@ core::pose pose_estimator::step(float dt_sec,
     state_.speed_mps = ds / safe_dt;
     state_.turn_rate_radps = turn_rate;
 
-    if (corr != nullptr && corr->confidence > 0.0f) {
-        const bool is_new_corr = !has_applied_corr_ || (corr->seq != last_applied_corr_seq_);
-        if (is_new_corr) {
-            const float max_angle_step = core::deg_to_rad(k_max_corr_angle_deg);
-            const float step_dx = core::clamp_float(corr->dx_m, -k_max_corr_pos_m, k_max_corr_pos_m);
-            const float step_dy = core::clamp_float(corr->dy_m, -k_max_corr_pos_m, k_max_corr_pos_m);
-            const float step_da =
-                core::clamp_float(corr->d_angle_rad, -max_angle_step, max_angle_step);
-
-            state_.x_m += step_dx;
-            state_.y_m += step_dy;
-            state_.angle_rad = core::wrap_angle_rad(state_.angle_rad + step_da);
-
-            if (std::fabs(step_dx - corr->dx_m) < 1e-6f &&
-                std::fabs(step_dy - corr->dy_m) < 1e-6f &&
-                std::fabs(step_da - corr->d_angle_rad) < 1e-6f) {
-                last_applied_corr_seq_ = corr->seq;
-                has_applied_corr_ = true;
-            }
-        }
+    // A new correction replaces what is left of the last one; each tick applies at most k_max_corr_* of it (it
+    // used to re-apply a clamped one in full every tick: an endless drift). The heading part also moves the IMU
+    // offset, else the next tick's IMU heading would undo it.
+    if (corr != nullptr && corr->confidence > 0.0f && (!has_applied_corr_ || corr->seq != last_applied_corr_seq_)) {
+        last_applied_corr_seq_ = corr->seq;
+        has_applied_corr_ = true;
+        corr_left_dx_m_ = corr->dx_m;
+        corr_left_dy_m_ = corr->dy_m;
+        corr_left_da_rad_ = corr->d_angle_rad;
+    }
+    if (corr_left_dx_m_ != 0.0f || corr_left_dy_m_ != 0.0f || corr_left_da_rad_ != 0.0f) {
+        const float max_angle_step = core::deg_to_rad(k_max_corr_angle_deg);
+        const float step_dx = core::clamp_float(corr_left_dx_m_, -k_max_corr_pos_m, k_max_corr_pos_m);
+        const float step_dy = core::clamp_float(corr_left_dy_m_, -k_max_corr_pos_m, k_max_corr_pos_m);
+        const float step_da = core::clamp_float(corr_left_da_rad_, -max_angle_step, max_angle_step);
+        state_.x_m += step_dx;
+        state_.y_m += step_dy;
+        state_.angle_rad = core::wrap_angle_rad(state_.angle_rad + step_da);
+        imu_yaw_offset_rad_ += step_da;
+        corr_left_dx_m_ -= step_dx;
+        corr_left_dy_m_ -= step_dy;
+        corr_left_da_rad_ -= step_da;
     }
 
     state_.timestamp_us = now_us;

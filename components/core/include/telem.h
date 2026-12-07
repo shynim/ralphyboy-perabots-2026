@@ -35,6 +35,7 @@ enum class telem_record_type : uint8_t {
     lidar_raw = 15,   // sensor-trust calibration: every LiDAR point as the sensor gave it
     pose = 37,        // Robot-Dashboard PROTOCOL.md numbers (its Map tab draws these)
     map_grid = 47,
+    maze_cells = 48,  // Trial 2: what the robot believes about the maze cells
 };
 
 // record_type 1: one CTRL tick. Pose fields stay 0 until the estimator runs in CTRL.
@@ -464,5 +465,23 @@ inline bool telem_fill_map_grid(const uint8_t* cells, uint8_t cols, uint8_t rows
     }
     return true;
 }
+
+// record_type 48 (Robot-Dashboard PROTOCOL.md): up to 11 maze cells, index = row * cols + col (row 0 at the bottom,
+// col 0 next to Section 1). walls: b0-b3 = a wall on side N E S W (N = +y), b4-b7 = that side is known. tile: 0 none,
+// 1 blue, 2 green, 3 a dead end not checked yet. cell_flags: b0 visited, b1 dead end, b2 on the shortest path.
+struct telem_maze_cell {
+    uint8_t index;
+    uint8_t walls;
+    uint8_t tile;
+    uint8_t cell_flags;
+};
+struct telem_maze_cells {
+    uint8_t count;
+    uint8_t cols;
+    uint8_t rows;
+    uint8_t explored;  // cells visited
+    telem_maze_cell cells[11];
+};
+static_assert(sizeof(telem_maze_cells) == config::tuning::log_payload_bytes, "maze cells must fill the payload");
 
 }  // namespace perabot::core

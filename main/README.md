@@ -33,6 +33,35 @@ Where to change what:
 
 ## Trial 1 sequence, v2 (6 Dec: rebuilt on calibrations A and B; CTRL phases, telemetry numbers in `bench_phase`)
 
+**Task 2 = Trial 2, steps 3-4: maze lock + cell moves** (`ctrl/ctrl_trial2.cpp`, `percept/percept_maze.cpp`, LED
+green). Place the robot on the red entry marker facing +x into the maze. The pose is set there. The LiDAR and sonars
+turn on.
+- **Lock:** PERCEPT collects 1.5 s of LiDAR points (≤ 0.8 m, inside the maze area) and runs `fit_maze_grid`. It takes
+  up to 3 tries, else it uses the nominal grid. CTRL turns the heading by the lock's rotation.
+- **Evidence:** `maze_evidence` votes on every edge from all LiDAR beams (not while turning) and the L / R sonars.
+  Every wall segment has its own measured position (a hand-built maze is not regular: home maze ~25.8 x 25.6 cm,
+  segments of one line up to 5 cm apart); the cell grid is a robust fit to them. Only trusted states: a wall needs a
+  close hit, open needs beams through the whole band where the wall could be. Debug a run offline:
+  `tools/maze_beams.py <dashboard log dir> > beams.txt`, then `host_test/replay_maze.cpp` (checks against Figure 1).
+  PERCEPT sends CTRL a `maze_view` (lines + edges) every 100 ms and the dashboard the cells every second (record 48:
+  walls yellow, visited cells green, Map tab "robot map").
+- **Button 2 tap = go / stop.** Step 4 test route: cell centre to cell centre by the left-hand rule (an unknown edge is
+  waited for 1 s, then taken as closed; never back out of the entry; the exit edge leads out 30 cm), stops out of the
+  exit or after 40 cells. Turns on the spot at centres, straight legs on the corridor centreline (follow_path).
+- **Pose fixes while driving straight:** every new L / R / F echo is compared with the distance to the known wall it
+  should hear (that segment's measured position ± half the wall thickness; F looks up to 2 open cells ahead). The
+  leg's target is the cell centre between its real walls (one wall: half a cell from it). Within 4 cm: 30 % of the
+  difference, ≤ 4 mm a ping. L + R together = keep both at their expected values (the user's "keep L and R equal").
+- Each arrival prints `cell c,r H lat L fwd F nN` (last side residual, + = the robot was left of its pose; last front
+  residual; fixes in the leg). Button 1 tap = report (edge counts, the measured pitch, line positions and hits, an
+  ASCII maze: `--`/`|` wall, blank open, `?` unknown, `()` the robot). Hold button 2 = end.
+
+**Task 4 = calibration bench** (`ctrl/ctrl_calib.cpp`, LED cyan): button 2 tap = next mode, button 1 tap = go, hold
+button 2 = end. Mode 0 *maze look* (Trial 2 step 2): LiDAR + sonars on, robot still, every LiDAR point up to 3 m on the
+dashboard, button 1 = 3 s report (`son ...` each sonar vs the corridor placement, `lid ...` LiDAR ahead / left / behind /
+right). Mode 1 *colour trace* (step 1a, parked): LED index 2 off R off G off B off W, `col ...` / `cr ...` lines.
+SENSOR_IO owns the LED chain (TELEM picks LEDs 0/1 in `s_led_px`).
+
 **Setup.** At power-on nothing runs. On button 2 (B7), a tap picks the task (1 → 2 → 3; LED index 0 blinks red / green / blue) and a 1 s hold confirms it. For task 1, the LiDAR spins up and the run starts once its rpm is in band.
 
 **Placing the robot:** centred in START (or slightly right), facing straight along the field (+y). That is the guess pose until the fix.

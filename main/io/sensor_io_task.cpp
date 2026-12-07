@@ -1,5 +1,6 @@
 // SENSOR_IO task (core 0): sole I2C owner. dir_request -> MCP23017 port B -> dir_applied, STBY, the 5 sonars
 // (one ping at a time) through the spike filter to PERCEPT / CTRL / the START fix, touch buttons 1 and 2.
+// Also the ADC + RMT owner: the colour sensor (LDR + LED index 2) and the LED chain (TELEM picks the frame).
 #include <cmath>
 #include <cstring>
 
@@ -9,6 +10,49 @@ namespace perabot::app {
 
 namespace {
 perception::sonar_filter s_sonar_filter;  // SENSOR_IO only
+hal::EspRmtPixels s_pixels;               // SENSOR_IO only (RMT set up here: its interrupt on core 0)
+hal::EspAdcChannel s_ldr;                 // SENSOR_IO only
+drivers::colour_driver s_colour;          // SENSOR_IO only
+drivers::colour_phase_trace s_trace;      // the finished phase being reported
+
+constexpr const char* k_led_names[5] = {"off", "R", "G", "B", "W"};
+
+// One finished trace phase as TELEM text: a summary, then the readings every 20 ms (7 per line).
+void report_trace_phase(uint64_t now_us, const drivers::colour_phase_trace& tr) {
+    const drivers::colour_settle s = drivers::colour_settle_of(tr);
+    const char* name = k_led_names[static_cast<uint8_t>(tr.led) <= 4u ? static_cast<uint8_t>(tr.led) : 0u];
+    char line[80];  // real lines are < 48 (the text record's size)
+    std::snprintf(line, sizeof(line), "col %u %s %u>%u t90 %u t98 %u sd %d", tr.index, name, s.start_raw, s.final_raw,
+                  s.t90_ms, s.t98_ms, static_cast<int>(std::lround(s.sd_raw)));
+    (void)s_ch_io.push_text(now_us, line);
+    std::printf("%s\n", line);
+    uint16_t vals[7];
+    uint8_t nv = 0u;
+    uint16_t first_ms = 0u;
+    uint16_t next_ms = 0u;
+    for (uint16_t i = 0u; i < tr.count; ++i) {
+        if (tr.t_ms[i] < next_ms) continue;
+        if (nv == 0u) first_ms = next_ms;
+        vals[nv++] = tr.raw[i];
+        next_ms = static_cast<uint16_t>(next_ms + 20u);
+        if (nv == 7u || i + 1u == tr.count) {
+            int len = std::snprintf(line, sizeof(line), "cr %u %s %u:", tr.index, name, first_ms);
+            for (uint8_t k = 0u; k < nv && len > 0 && len < static_cast<int>(sizeof(line)); ++k) {
+                len += std::snprintf(line + len, sizeof(line) - static_cast<size_t>(len), " %u", vals[k]);
+            }
+            (void)s_ch_io.push_text(now_us, line);
+            std::printf("%s\n", line);
+            nv = 0u;
+        }
+    }
+}
+
+uint32_t pack(hal::rgb8 c) {
+    return (static_cast<uint32_t>(c.r) << 16) | (static_cast<uint32_t>(c.g) << 8) | c.b;
+}
+hal::rgb8 unpack(uint32_t v) {
+    return hal::rgb8{static_cast<uint8_t>(v >> 16), static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v)};
+}
 
 // A new sonar result: through the spike filter (sensor pose at the ping's time), to PERCEPT (mapping), to CTRL
 // (slow-down / stop / turn guard), and into the START fix while localising (echoes <= 30 cm only: its model).
@@ -67,6 +111,14 @@ void sensor_io_task(void*) {
     win.window_start_us = prev_us;
     (void)s_expander.set_stby(false);  // motors off until a run starts
     s_sonar_filter.reset();
+    const bool leds_ok = s_pixels.init(pins::rgb_chain_din_gpio, pins::rgb_chain_count);
+    std::printf("LEDs on GPIO %d: %s\n", pins::rgb_chain_din_gpio, leds_ok ? "ok" : "RMT init FAILED");
+    const bool ldr_ok = s_ldr.init(1, pins::colour_ldr_adc_channel, pins::colour_ldr_adc_gpio);
+    (void)s_colour.init(ldr_ok ? &s_ldr : nullptr);
+    std::printf("colour LDR on GPIO %d: %s\n", pins::colour_ldr_adc_gpio, ldr_ok ? "ok" : "ADC init FAILED");
+    uint32_t trace_req_seen = s_colour_trace_req.load();
+    uint32_t led_written[pins::rgb_chain_count]{};
+    bool led_any = false;
 
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, ticks_at_least_one(k_io_wait_ms));
@@ -151,7 +203,7 @@ void sensor_io_task(void*) {
                     btn2_since_us = 0ull;
                     btn2_held_sent = false;
                 }
-                // Button 1 taps are counted always (servo setup); its other uses below are idle only.
+                // Button 1 taps are counted always (calibration bench); its other uses below are idle only.
                 if ((touched & pins::mcp_btn_task1_bit) != 0u) {
                     if (btn1_down_us == 0ull && !first_read) btn1_down_us = now_us;
                 } else {
@@ -181,6 +233,35 @@ void sensor_io_task(void*) {
         }
 
         s_expander.step(now_us);
+
+        // Colour sensor: a trace on request (CTRL, task 4), the LDR read on every pass while it runs.
+        const uint32_t trace_req = s_colour_trace_req.load();
+        if (trace_req != trace_req_seen) {
+            trace_req_seen = trace_req;
+            if (!s_colour.tracing()) {
+                s_colour.start_trace(now_us, timing::colour_trace_phase_us);
+                (void)s_ch_io.push_text(now_us, "colour trace: off R off G off B off W");
+            }
+        }
+        s_colour.step(now_us);
+        if (s_colour.take_phase(s_trace)) report_trace_phase(now_us, s_trace);
+
+        // LED chain: TELEM's frame, the sensor LED from the colour driver while it is reading.
+        if (leds_ok) {
+            uint32_t want[pins::rgb_chain_count];
+            for (size_t i = 0u; i < pins::rgb_chain_count; ++i) want[i] = s_led_px[i].load();
+            if (s_colour.led_state() != drivers::colour_led::off || s_colour.tracing()) {
+                want[pins::rgb_idx_colour_sensor] = pack(s_colour.led());
+            }
+            bool changed = !led_any;
+            for (size_t i = 0u; i < pins::rgb_chain_count; ++i) changed = changed || want[i] != led_written[i];
+            if (changed) {
+                hal::rgb8 px[pins::rgb_chain_count];
+                for (size_t i = 0u; i < pins::rgb_chain_count; ++i) px[i] = unpack(want[i]);
+                led_any = s_pixels.write_pixels(px, pins::rgb_chain_count);
+                for (size_t i = 0u; i < pins::rgb_chain_count; ++i) led_written[i] = want[i];
+            }
+        }
 
         win.record(period_us, k_io_wait_ms * 1000ull, k_io_late_us, s_clock.now_us() - now_us, true);
         if (win.due(now_us)) {

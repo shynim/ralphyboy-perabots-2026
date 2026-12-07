@@ -52,9 +52,9 @@ inline constexpr uint64_t k_btn2_tap_max_us = 600000ull;     // released sooner 
 inline constexpr uint64_t k_btn2_hold_us = 1000000ull;       // held this long = confirm
 inline constexpr uint64_t k_spinup_min_us = 1500000ull;      // LiDAR motor on -> at least this before the run starts
 inline constexpr uint64_t k_spinup_timeout_us = 10000000ull; // rpm still out of band: give up, back to idle
-inline constexpr uint8_t k_task_count = 3u;                  // button 2 taps cycle 1..3 (the 3 trials only)
-// The arm servo setup (ctrl_servo.cpp, was task 4) is kept but NOT reachable (user, 7 Dec): set k_task_count = 4 to
-// bring it back on button 2.
+inline constexpr uint8_t k_task_count = 4u;                  // button 2 taps cycle 1..4: the 3 trials + calibration
+// Task 4 = calibration (ctrl_calib.cpp: the colour sensor, Trial 2 step 1). The arm servo setup (ctrl_servo.cpp) is
+// kept but NOT reachable (user, 7 Dec): call servo_start() from task_select to bring it back.
 // Task 4, arm servo setup (MG90S): pulse widths, 1500 us = 90 deg.
 inline constexpr uint8_t k_servo_poses = 5u;                 // grip retracted / gripped, lift down / neutral / up
 inline constexpr uint16_t k_servo_centre_us = 1500u;
@@ -167,6 +167,23 @@ inline constexpr float k_nogo_ahead_m = 0.13f;            // ... this far ahead 
 inline constexpr float k_nogo_radius_m = 0.04f;
 inline constexpr size_t k_max_trusted = 16u;              // completed cubes kept for the run
 inline constexpr uint16_t k_escape_points = 400u;
+
+// ---- Task 2 (Trial 2) cell moves, step 4.
+inline constexpr float k_maze_mps = 0.12f;
+inline constexpr uint16_t k_maze_max_cells = 40u;             // the left-hand test stops after this many cells
+inline constexpr uint64_t k_maze_settle_us = 1500000ull;      // after the lock, before the first move (votes)
+inline constexpr uint64_t k_maze_wait_unknown_us = 1000000ull;  // at a centre: wait this long for an unknown edge
+inline constexpr float k_maze_exit_out_m = 0.30f;             // past the exit cell's centre, out of the maze
+// Sonar pose fixes against known walls (L / R = centring, F = the front-wall reset): an echo within k_maze_fix_gate_m
+// of the distance the wall's measured line gives moves the pose by k_maze_fix_gain of the difference, at most
+// k_maze_fix_max_m per ping (pose_estimator clamps a step to 5 mm and would re-apply a clamped one).
+inline constexpr float k_maze_fix_gain = 0.3f;
+inline constexpr float k_maze_fix_max_m = 0.004f;
+inline constexpr float k_maze_fix_gate_m = 0.04f;
+inline constexpr float k_maze_fix_min_m = 0.03f;   // HC-SR04 is unreliable closer
+inline constexpr float k_maze_fix_max_range_m = 0.45f;
+inline constexpr float k_maze_fix_axis_tol_rad = 10.0f * core::k_deg_to_rad;
+inline constexpr float k_maze_fix_max_turn_radps = 0.3f;
 
 // Wheel travel per encoder count.
 inline constexpr float k_m_per_count_l = core::k_pi * geometry::wheel_diameter_left_m / geometry::encoder_cpr_left;

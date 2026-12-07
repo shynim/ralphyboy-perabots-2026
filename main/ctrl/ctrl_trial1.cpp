@@ -88,6 +88,7 @@ void ctrl_loop::halt(uint64_t now_us, const char* why) noexcept {
     s_driving.store(false);
     s_mapping.store(false);
     s_collect.store(false);
+    s_maze_on.store(false);
     servo_release();
     s_motors.safe();
     motors_on(false);
@@ -267,7 +268,7 @@ void ctrl_loop::sequence() noexcept {
     const bool held = holds != holds_seen_;
     taps_seen_ = taps;
     const uint32_t taps1 = s_btn1_taps.load();
-    const bool tapped1 = taps1 != btn1_taps_seen_;  // used by the servo setup only
+    const bool tapped1 = taps1 != btn1_taps_seen_;  // used by the calibration bench (task 4)
     btn1_taps_seen_ = taps1;
     holds_seen_ = holds;
     const bool idle = ph_ == bench_phase::waiting || ph_ == bench_phase::done || ph_ == bench_phase::halted;
@@ -279,6 +280,10 @@ void ctrl_loop::sequence() noexcept {
     }
     if (ph_ == bench_phase::servo) {
         servo_step(tapped1, tapped, held);
+    } else if (ph_ == bench_phase::calib) {
+        calib_step(tapped1, tapped, held);
+    } else if (ph_ == bench_phase::maze || ph_ == bench_phase::maze_turn || ph_ == bench_phase::maze_drive) {
+        maze_step(tapped1, tapped, held);
     } else if (idle) {
         task_select(tapped, held, spinning_up);
     } else {
@@ -304,7 +309,10 @@ void ctrl_loop::task_select(bool tapped, bool held, bool spinning_up) noexcept {
             (void)s_ch_ctrl.push_text(now_us, "OTA upload running: no start");
         } else if (task_sel_ == 4u) {
             post_led_event(led_event::confirm);
-            servo_start();
+            calib_start();
+        } else if (task_sel_ == 2u) {
+            post_led_event(led_event::confirm);
+            maze_start();
         } else if (task_sel_ != 1u) {
             post_led_event(led_event::confirm);
             char line[48];
@@ -521,6 +529,10 @@ void ctrl_loop::next_step() noexcept {
                            ph != bench_phase::plan && !(ph == bench_phase::recover && rec_step_ != 2u) &&
                            !(ph == bench_phase::aim && aim_leg_ != 0u)) ||
                           t_.step_done;
+    if (finished && (ph == bench_phase::maze_turn || ph == bench_phase::maze_drive)) {
+        maze_move_done(t_.step_done || t_.po.status == perabot::control::primitive_status::completed);
+        return;
+    }
     if (finished) {
         const bool ok = t_.step_done || t_.po.status == perabot::control::primitive_status::completed;
         char a[32];

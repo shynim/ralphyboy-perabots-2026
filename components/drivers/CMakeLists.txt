@@ -6,6 +6,7 @@ idf_component_register(
     "lidar.cpp"
     "motors.cpp"
     "encoders.cpp"
+    "colour.cpp"
   INCLUDE_DIRS
     "include"
   REQUIRES

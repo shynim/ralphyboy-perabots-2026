@@ -85,6 +85,7 @@ inline constexpr uint64_t stale_imu_us = 50000ull;
 inline constexpr uint64_t stale_sonar_us = 400000ull;  // > one 300 ms sonar cycle plus a late slot
 inline constexpr uint64_t stale_line_us = 10000ull;
 inline constexpr uint64_t stale_colour_us = 1000000ull;
+inline constexpr uint32_t colour_trace_phase_us = 500000u;  // step 1a settle trace: each LED phase this long
 inline constexpr uint64_t stale_lidar_sector_us = 150000ull;
 inline constexpr uint64_t stale_obstacle_summary_us = 200000ull;
 inline constexpr uint64_t stale_pose_us = 20000ull;

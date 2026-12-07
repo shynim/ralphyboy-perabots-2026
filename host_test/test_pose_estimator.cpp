@@ -87,6 +87,16 @@ int main() {
     assert(approx_eq(p.x_m, 0.001f + 0.001f + 0.005f));
     assert(approx_eq(p.y_m, -0.005f));
     assert(approx_eq(p.angle_rad, deg_to_rad(0.5f)));
+    // The rest follows in steps (same correction passed again: not re-applied), then nothing more: 2 cm, 1 cm, 3 deg
+    // in total, and the heading stays corrected although the IMU still says 0.
+    for (uint64_t k = 3u; k < 20u; ++k) {
+        const uint64_t t = k * 5000u;
+        p = est.step(0.005f, make_wheels(t, static_cast<uint32_t>(k), 20, 20, 0.0f, 0.0f),
+                     make_imu(t, static_cast<uint32_t>(k), 0.0f), (k < 6u) ? &corr : nullptr, t);
+    }
+    assert(approx_eq(p.x_m, 0.001f + 0.001f + 0.02f, 1e-4f));
+    assert(approx_eq(p.y_m, -0.01f, 1e-4f));
+    assert(approx_eq(p.angle_rad, deg_to_rad(3.0f), 1e-4f));
 
     // Counts mode (4c-2): distance and turn from counts x m/count, whatever the speed fields say.
     pose_estimator ec;

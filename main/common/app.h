@@ -19,6 +19,7 @@
 #include "astar.h"
 #include "capture.h"
 #include "clock.h"
+#include "colour.h"
 #include "corner_fit.h"
 #include "cube_complete.h"
 #include "encoders.h"
@@ -29,6 +30,7 @@
 #include "lidar.h"
 #include "mailbox.h"
 #include "map_builder.h"
+#include "maze_evidence.h"
 #include "motors.h"
 #include "occupancy.h"
 #include "ota.h"
@@ -51,6 +53,7 @@
 #include "uart.h"
 #include "udp_link.h"
 #include "wall_fix.h"
+#include "wall_fit.h"
 #include "wheel_pi.h"
 
 namespace perabot::app {
@@ -64,7 +67,11 @@ namespace planning = perabot::planning;
 enum class bench_phase : uint8_t {
     waiting = 0, rest = 1, localise = 2, locating = 3, map = 4, exit = 5, look = 6, spin = 7, plan = 8, drive = 9,
     door = 10, settle = 11, done = 12, halted = 13, recover = 14, aim = 15, scan = 16,
-    servo = 17  // task 4: arm servo setup
+    servo = 17,  // arm servo setup (not reachable since 7 Dec)
+    calib = 18,  // task 4: calibration bench (maze look, colour trace)
+    maze = 19,        // task 2: standing (maze lock, waiting for go, deciding the next cell)
+    maze_turn = 20,   // task 2: turning on the spot at a cell centre
+    maze_drive = 21   // task 2: driving to the next cell centre
 };
 
 // One-shot LED animations on index 0 (setup feedback).
@@ -88,6 +95,89 @@ struct loc_result {
     float x_m;
     float y_m;
     float angle_rad;
+};
+
+// The maze lock (Trial 2), PERCEPT -> CTRL: ok = rotate the heading by rot_rad about (pivot_x, pivot_y); CTRL then
+// stores seq in s_maze_applied and PERCEPT starts the evidence in the corrected frame.
+struct maze_lock_msg {
+    uint32_t seq;
+    bool ok;
+    float rot_rad;
+    float pivot_x_m;
+    float pivot_y_m;
+};
+
+// What PERCEPT believes about the maze, PERCEPT -> CTRL every 100 ms: the cell grid's lines, every edge (2 bits:
+// 0 unknown, 1 open, 2 wall) and every wall segment's own centreline as an offset from its line (mm; a hand-built
+// maze's segments of one line differ by cm). Vertical edge (line k, row r) at index r * (cols + 1) + k, horizontal
+// edge (line k, col c) at k_v + k * cols + c.
+struct maze_view {
+    static constexpr int k_cols = geometry::maze_cols;
+    static constexpr int k_rows = geometry::maze_rows;
+    static constexpr int k_v = k_rows * (k_cols + 1);
+    static constexpr int k_edges = k_v + (k_rows + 1) * k_cols;
+    uint32_t seq;  // 0 = nothing yet
+    float lx_m[k_cols + 1];
+    float ly_m[k_rows + 1];
+    uint8_t edges[(k_edges + 3) / 4];
+    int8_t off_mm[k_edges];
+
+    static int index(int c, int r, uint8_t side) {  // side 0 E, 1 N, 2 W, 3 S
+        switch (side) {
+            case 0u: return r * (k_cols + 1) + c + 1;
+            case 2u: return r * (k_cols + 1) + c;
+            case 1u: return k_v + (r + 1) * k_cols + c;
+            default: return k_v + r * k_cols + c;
+        }
+    }
+    void set(int c, int r, uint8_t side, uint8_t v) {
+        const int i = index(c, r, side);
+        edges[i / 4] = static_cast<uint8_t>((edges[i / 4] & ~(3u << (2 * (i % 4)))) | ((v & 3u) << (2 * (i % 4))));
+    }
+    // 0 unknown, 1 open, 2 wall; outside the maze: 0.
+    uint8_t edge(int c, int r, uint8_t side) const {
+        if (c < 0 || c >= k_cols || r < 0 || r >= k_rows) return 0u;
+        const int i = index(c, r, side);
+        return static_cast<uint8_t>((edges[i / 4] >> (2 * (i % 4))) & 3u);
+    }
+    // An edge's wall centreline (x for E / W, y for N / S): its line + the segment's own offset.
+    float edge_pos(int c, int r, uint8_t side) const {
+        const int i = index(c, r, side);
+        float line = 0.0f;
+        switch (side) {
+            case 0u: line = lx_m[c + 1]; break;
+            case 2u: line = lx_m[c]; break;
+            case 1u: line = ly_m[r + 1]; break;
+            default: line = ly_m[r]; break;
+        }
+        return line + 0.001f * static_cast<float>(off_mm[i]);
+    }
+    // The cell's centre between its real walls: both sides walls = midway between them; one = half a cell from it
+    // (a corridor beside an open side keeps off its wall); none = the grid. Segments of one line differ by cm in a
+    // hand-built maze, and the robot hugged a wall by up to 38 mm centring on the grid (7 Dec).
+    static float between(float lo_line, float hi_line, bool lo_wall, bool hi_wall, float lo_pos, float hi_pos) {
+        const float half = 0.5f * (hi_line - lo_line);
+        if (lo_wall && hi_wall) return 0.5f * (lo_pos + hi_pos);
+        if (lo_wall) return lo_pos + half;
+        if (hi_wall) return hi_pos - half;
+        return lo_line + half;
+    }
+    bool centre(int c, int r, float& x, float& y) const {
+        if (c < 0 || c >= k_cols || r < 0 || r >= k_rows) return false;
+        x = between(lx_m[c], lx_m[c + 1], edge(c, r, 2u) == 2u, edge(c, r, 0u) == 2u, edge_pos(c, r, 2u),
+                    edge_pos(c, r, 0u));
+        y = between(ly_m[r], ly_m[r + 1], edge(c, r, 3u) == 2u, edge(c, r, 1u) == 2u, edge_pos(c, r, 3u),
+                    edge_pos(c, r, 1u));
+        return true;
+    }
+    bool cell_of(float x, float y, int& c, int& r) const {
+        if (x < lx_m[0] || x > lx_m[k_cols] || y < ly_m[0] || y > ly_m[k_rows]) return false;
+        c = 0;
+        while (c < k_cols - 1 && x > lx_m[c + 1]) ++c;
+        r = 0;
+        while (r < k_rows - 1 && y > ly_m[r + 1]) ++r;
+        return true;
+    }
 };
 
 // The way out of the START corner, PLAN -> CTRL (computed on the ESP32 with the fix).
@@ -139,6 +229,8 @@ extern core::mailbox<core::dir_request> s_dir_req;
 extern core::mailbox<core::dir_applied> s_dir_applied;
 extern core::mailbox<core::imu_sample> s_imu_mbox;
 extern core::mailbox<loc_result> s_loc_mbox;          // PLAN -> CTRL
+extern core::mailbox<maze_lock_msg> s_maze_lock_mbox;  // PERCEPT -> CTRL
+extern core::triple_buffer<maze_view> s_maze_views;    // PERCEPT -> CTRL
 extern core::mailbox<exit_msg> s_exit_mbox;           // PLAN -> CTRL
 extern core::mailbox<escape_msg> s_escape_mbox;       // PLAN -> CTRL
 extern core::mailbox<nogo_msg> s_nogo_mbox;           // CTRL -> PLAN
@@ -163,6 +255,15 @@ extern std::atomic<uint32_t> s_btn2_holds;       // SENSOR_IO -> CTRL: button 2 
 extern std::atomic<bool> s_lidar_on;             // CTRL -> LIDAR: motor on (off at power-on and when idle)
 extern std::atomic<bool> s_sonar_on;             // CTRL -> SENSOR_IO: ping the sonars (off at power-on and when idle)
 extern std::atomic<uint32_t> s_led_event;        // CTRL -> TELEM: (count << 4) | led_event kind
+extern std::atomic<uint32_t> s_led_px[pins::rgb_chain_count];       // TELEM -> SENSOR_IO: LED frame, 0x00RRGGBB per index (SENSOR_IO
+                                                 // owns the chain; it shows its own colour on the sensor LED while reading)
+extern std::atomic<uint32_t> s_colour_trace_req; // CTRL -> SENSOR_IO: run one colour settle trace
+extern std::atomic<bool> s_look_on;              // CTRL -> PERCEPT: calibration "maze look": every LiDAR point shown
+extern std::atomic<uint32_t> s_look_report_req;  // CTRL -> PERCEPT: report the LiDAR distances ahead / left / back / right
+extern std::atomic<bool> s_maze_on;              // CTRL -> PERCEPT: Trial 2 maze lock + evidence
+extern std::atomic<uint32_t> s_maze_lock_req;    // CTRL -> PERCEPT: (re)lock now, new evidence
+extern std::atomic<uint32_t> s_maze_applied;     // CTRL -> PERCEPT: the lock seq CTRL has applied to the pose
+extern std::atomic<uint32_t> s_maze_report_req;  // CTRL -> PERCEPT: print the maze lines and edges
 extern std::atomic<bool> s_tasks_ok;             // app_main -> TELEM: false = a task could not be created
 extern std::atomic<bool> s_collect;              // CTRL -> PERCEPT, SENSOR_IO: gather the START fix data
 extern std::atomic<uint32_t> s_loc_request;      // CTRL -> PLAN: fit the START corner now
@@ -262,6 +363,11 @@ struct loop_window {
 // ---------------------------------------------------------------- PSRAM buffers owned by one task
 bool plan_alloc_buffers();     // plan_map.cpp
 bool percept_alloc_buffers();  // percept_task.cpp
+// percept_maze.cpp (task 2, called from the PERCEPT loop)
+bool percept_maze_alloc();
+void percept_maze_sector(uint64_t now_us, const core::lidar_sector& sec, uint8_t seq);
+void percept_maze_ping(uint64_t now_us, const sonar_ping& ping);
+void percept_maze_tick(uint64_t now_us);
 
 // ---------------------------------------------------------------- task entry points
 void ctrl_task(void*);       // ctrl/ctrl_task.cpp     core 1

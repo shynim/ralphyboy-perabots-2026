@@ -82,6 +82,10 @@ void led_state_frame(uint64_t now_us, hal::rgb8* px) {
         case bench_phase::settle:
         case bench_phase::done: c = hal::rgb8{k_led_max, k_led_max, k_led_max}; break;
         case bench_phase::servo: c = hal::rgb8{k_led_max, 0, k_led_max}; break;
+        case bench_phase::calib: c = hal::rgb8{0, k_led_max, k_led_max}; break;  // cyan: calibration bench
+        case bench_phase::maze:
+        case bench_phase::maze_turn:
+        case bench_phase::maze_drive: c = hal::rgb8{0, k_led_max, 0}; break;  // green: task 2
         case bench_phase::halted: c = blink ? hal::rgb8{k_led_max, 0, 0} : hal::rgb8{0, 0, 0}; break;
         default: c = hal::rgb8{0, k_led_max, 0}; break;  // exit, look, spin, plan, drive, door, aim, scan
     }

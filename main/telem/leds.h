@@ -5,7 +5,7 @@
 
 namespace perabot::app {
 
-inline constexpr size_t k_leds = 3u;       // the 2 setup LEDs + the colour sensor's (writing a missing one is harmless)
+inline constexpr size_t k_leds = pins::rgb_chain_count;  // the 2 setup LEDs + the colour sensor's
 inline constexpr uint8_t k_led_max = 40u;  // of 255: bright enough indoors, ~10 mA per LED
 inline constexpr uint64_t k_led_test_us = 3000000ull + 4u * 600000ull + 1500000ull;
 

@@ -9,7 +9,6 @@
 namespace perabot::app {
 
 namespace {
-hal::EspRmtPixels s_pixels;  // TELEM only
 
 const char* source_name(uint8_t id) {
     switch (static_cast<core::task_id>(id)) {
@@ -78,17 +77,13 @@ void telem_task(void*) {
     uint64_t last_link_print_us = 0ull;
     bool confirmed = false;
     bool boot_reported = false;
-    // LEDs: RMT set up here so its interrupt is on core 0.
-    const bool leds_ok = s_pixels.init(pins::rgb_chain_din_gpio, k_leds);
-    std::printf("LEDs on GPIO %d: %s\n", pins::rgb_chain_din_gpio, leds_ok ? "ok" : "RMT init FAILED");
+    // LEDs: TELEM picks the frame, SENSOR_IO owns the chain and writes it (s_led_px).
     uint32_t led_test_seen = s_led_test.load();
     uint64_t led_test_start_us = 0ull;  // power-on: LEDs stay off (button 1 short touch = self-test)
     uint32_t led_event_seen = s_led_event.load();
     led_event led_ev = led_event::none;
     uint64_t led_ev_start_us = 0ull;
     uint8_t led_step_printed = 0xFFu;
-    hal::rgb8 led_last[k_leds]{};
-    bool led_any = false;
 
     for (;;) {
         (void)xTaskDelayUntil(&wake, ticks_at_least_one(static_cast<uint32_t>(timing::telem_frame_period_us / 1000ull)));
@@ -97,7 +92,7 @@ void telem_task(void*) {
         s_link.poll(now_us);
 
         // LEDs: the self-test (boot, or button 1), else the bench state. Written only when something changes.
-        if (leds_ok) {
+        {
             const uint32_t req = s_led_test.load();
             if (req != led_test_seen) {
                 led_test_seen = req;
@@ -133,13 +128,9 @@ void telem_task(void*) {
                     led_ev = led_event::none;
                 }
             }
-            bool changed = !led_any;
             for (size_t i = 0u; i < k_leds; ++i) {
-                changed = changed || px[i].r != led_last[i].r || px[i].g != led_last[i].g || px[i].b != led_last[i].b;
-            }
-            if (changed) {
-                led_any = s_pixels.write_pixels(px, k_leds);
-                for (size_t i = 0u; i < k_leds; ++i) led_last[i] = px[i];
+                s_led_px[i].store((static_cast<uint32_t>(px[i].r) << 16) | (static_cast<uint32_t>(px[i].g) << 8) |
+                                  px[i].b);
             }
         }
 
