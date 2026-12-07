@@ -13,7 +13,7 @@ All code is in `namespace perabot::app`. Each file includes only `common/app.h`.
 | `common/board.cpp` | HAL and driver objects, `init_hardware`. |
 | `ctrl/ctrl.h` | `ctrl_loop` class: CTRL state (members) and the order of the loop stages. |
 | `ctrl/ctrl_task.cpp` | The 5 ms loop: sense, abort, sequence, plans, primitive, sonar watch, wheels and motors, next step, telemetry. Also gains and primitive config. |
-| `ctrl/ctrl_servo.cpp` | **Task 4, arm servo setup** (the only code that pulses the servos): both centred at 1500 us to fit the horns, then hold button 2 and set 5 positions (grip retracted, gripped; lift down, neutral, up): button 1 tap = -30 us, button 2 tap = +30 us, hold button 2 = save. Values are printed as TELEM text; a last hold ends it (pulses off). LED magenta. |
+| `ctrl/ctrl_servo.cpp` | **Not reachable** (7 Dec: only tasks 1-3 on button 2; `k_task_count` = 4 brings it back). Was task 4, **arm servo setup** (the only code that pulses the servos): both centred at 1500 us to fit the horns, then hold button 2 and set 5 positions (grip retracted, gripped; lift down, neutral, up): button 1 tap = -30 us, button 2 tap = +30 us, hold button 2 = save. Values are printed as TELEM text; a last hold ends it (pulses off). LED magenta. |
 | `ctrl/ctrl_trial1.cpp` | **Trial 1 logic**: task select (button 2), start of a run, phases, taking plans, recovery, the next move when one finishes, the robot's track. |
 | `io/sensor_io_task.cpp` | I2C owner: direction handshake, STBY, sonars → filter → PERCEPT / CTRL / START fix, buttons. |
 | `io/imu_task.cpp`, `io/lidar_task.cpp` | Sensor tasks. The LiDAR motor runs only while `s_lidar_on` is set. |
@@ -33,7 +33,7 @@ Where to change what:
 
 ## Trial 1 sequence, v2 (6 Dec: rebuilt on calibrations A and B; CTRL phases, telemetry numbers in `bench_phase`)
 
-**Setup.** At power-on nothing runs. On button 2 (B7), a tap picks the task (1 → 2 → 3 → 4; LED index 0 blinks red / green / blue / magenta) and a 1 s hold confirms it. For task 1, the LiDAR spins up and the run starts once its rpm is in band.
+**Setup.** At power-on nothing runs. On button 2 (B7), a tap picks the task (1 → 2 → 3; LED index 0 blinks red / green / blue) and a 1 s hold confirms it. For task 1, the LiDAR spins up and the run starts once its rpm is in band.
 
 **Placing the robot:** centred in START (or slightly right), facing straight along the field (+y). That is the guess pose until the fix.
 
