@@ -33,7 +33,7 @@ Where to change what:
 
 ## Trial 1 sequence, v2 (6 Dec: rebuilt on calibrations A and B; CTRL phases, telemetry numbers in `bench_phase`)
 
-**Task 2 = Trial 2, steps 3-4: maze lock + cell moves** (`ctrl/ctrl_trial2.cpp`, `percept/percept_maze.cpp`, LED
+**Task 2 = Trial 2, steps 3-5: maze lock, cell moves, explorer** (`ctrl/ctrl_trial2.cpp`, `percept/percept_maze.cpp`, LED
 green). Place the robot on the red entry marker facing +x into the maze. The pose is set there. The LiDAR and sonars
 turn on.
 - **Lock:** PERCEPT collects 1.5 s of LiDAR points (≤ 0.8 m, inside the maze area) and runs `fit_maze_grid`. It takes
@@ -45,9 +45,16 @@ turn on.
   `tools/maze_beams.py <dashboard log dir> > beams.txt`, then `host_test/replay_maze.cpp` (checks against Figure 1).
   PERCEPT sends CTRL a `maze_view` (lines + edges) every 100 ms and the dashboard the cells every second (record 48:
   walls yellow, visited cells green, Map tab "robot map").
-- **Button 2 tap = go / stop.** Step 4 test route: cell centre to cell centre by the left-hand rule (an unknown edge is
-  waited for 1 s, then taken as closed; never back out of the entry; the exit edge leads out 30 cm), stops out of the
-  exit or after 40 cells. Turns on the spot at centres, straight legs on the corridor centreline (follow_path).
+- **Button 2 tap = go / stop.** Step 5 explorer (`planning/explorer`): at each cell centre `explore_next` picks
+  *move* (one cell, only through edges known open; turns on the spot, straight legs on the corridor centreline),
+  *look* (an unknown edge that matters: of a cell that could still be a dead end, or on an optimistic shortest path;
+  turn so a side sonar faces it, still unknown after 2 s = taken as a wall, `maze: edge c,r S unknown: wall`),
+  *read* (an unvisited dead end: drive in until the colour sensor is over its centre, dwell 0.6 s, reverse out;
+  `read c,r`, `back at c,r`) or *done*. Done: `clues: blue B green G right R left L` + `clues: path N cells` (shortest
+  known entry -> exit path, turns not counted in the entry or exit cell), saved to NVS by TELEM (`clues: saved to
+  NVS`), record 48 marks dead ends (tile 3 = not read) and the path (flag b2); then the shortest known route out of
+  the exit (30 cm past its centre): `maze: out, N cells, T s`. Colours are not read yet (no papers): blue/green = 0.
+  Stop inside a dead end: go = back out first. Stops after 90 cells (a stuck explorer).
 - **Pose fixes while driving straight:** every new L / R / F echo is compared with the distance to the known wall it
   should hear (that segment's measured position ± half the wall thickness; F looks up to 2 open cells ahead). The
   leg's target is the cell centre between its real walls (one wall: half a cell from it). Within 4 cm: 30 % of the

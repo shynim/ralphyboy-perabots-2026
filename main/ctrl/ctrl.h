@@ -71,7 +71,11 @@ private:
     void maze_step(bool tapped1, bool tapped2, bool held) noexcept;
     void maze_end(const char* why) noexcept;
     void maze_take_lock() noexcept;
-    void maze_decide() noexcept;              // at a cell centre: the next cell (left-hand rule), turn or drive
+    void maze_decide() noexcept;              // at a cell centre: the explorer's next step (move / look / read / done)
+    void maze_sync_model() noexcept;          // km_ edges from PERCEPT's view + the edges given up on
+    void maze_go_dir(uint8_t h) noexcept;     // one cell in direction h: turn first if needed, then drive
+    void maze_turn_to(uint8_t h) noexcept;    // turn on the spot only (a look)
+    void maze_finish() noexcept;              // explored: the clues, NVS, then the route out
     void maze_drive_to(int c, int r) noexcept;
     void maze_move_done(bool ok) noexcept;    // from next_step
     void maze_sonar_fixes() noexcept;         // driving: pose corrections from the L / R / F sonars and known walls
@@ -145,7 +149,18 @@ private:
     uint8_t maze_nh_ = 0u;
     bool maze_leaving_ = false;       // driving out through the exit
     uint16_t maze_cells_ = 0u;        // cells driven
-    uint64_t maze_wait_us_ = 0ull;    // deciding: waiting for unknown edges since (0 = not waiting)
+    planning::maze_model km_{};       // the explorer's maze: PERCEPT's edges, visited cells, edges given up on
+    uint8_t maze_forced_[(maze_view::k_edges + 7) / 8]{};  // edges taken as walls after a look (maze_view::index)
+    int16_t maze_look_idx_ = -1;      // the edge being looked at (maze_view::index), -1 none
+    uint64_t maze_look_us_ = 0ull;    // facing it since
+    bool maze_turn_only_ = false;     // the maze_turn is a look (no drive after it)
+    bool maze_finishing_ = false;     // explored: driving the route out
+    int8_t maze_read_c_ = 0;          // the dead end being read
+    int8_t maze_read_r_ = 0;
+    float maze_read_in_m_ = 0.0f;     // how far it drove in (back out the same)
+    uint64_t maze_dwell_us_ = 0ull;   // in the dead end since (0 = not dwelling)
+    uint16_t maze_looks_ = 0u;
+    uint16_t maze_reads_ = 0u;
     uint32_t maze_ping_ms_[k_sonars]{};
     int16_t maze_lat_mm_ = 0;         // this leg: last side-sonar residual, front residual, corrections
     int16_t maze_fwd_mm_ = 0;

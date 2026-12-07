@@ -170,9 +170,10 @@ inline constexpr uint16_t k_escape_points = 400u;
 
 // ---- Task 2 (Trial 2) cell moves, step 4.
 inline constexpr float k_maze_mps = 0.12f;
-inline constexpr uint16_t k_maze_max_cells = 40u;             // the left-hand test stops after this many cells
+inline constexpr uint16_t k_maze_max_cells = 90u;             // a stuck explorer stops after this many cells
+inline constexpr uint64_t k_maze_look_us = 2000000ull;        // facing an unknown edge: then it is taken as a wall
+inline constexpr uint64_t k_maze_dwell_us = 600000ull;        // in a dead end: the colour read
 inline constexpr uint64_t k_maze_settle_us = 1500000ull;      // after the lock, before the first move (votes)
-inline constexpr uint64_t k_maze_wait_unknown_us = 1000000ull;  // at a centre: wait this long for an unknown edge
 inline constexpr float k_maze_exit_out_m = 0.30f;             // past the exit cell's centre, out of the maze
 // Sonar pose fixes against known walls (L / R = centring, F = the front-wall reset): an echo within k_maze_fix_gate_m
 // of the distance the wall's measured line gives moves the pose by k_maze_fix_gain of the difference, at most

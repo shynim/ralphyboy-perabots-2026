@@ -130,7 +130,8 @@ void ctrl_loop::step_primitive() noexcept {
     t_.moving_phase = (ph == bench_phase::exit || ph == bench_phase::spin || ph == bench_phase::drive ||
                        ph == bench_phase::door || (ph == bench_phase::recover && rec_step_ == 2u) ||
                        (ph == bench_phase::aim && aim_leg_ == 0u) || ph == bench_phase::scan ||
-                       ph == bench_phase::maze_turn || ph == bench_phase::maze_drive) &&
+                       ph == bench_phase::maze_turn || ph == bench_phase::maze_drive ||
+                       ph == bench_phase::maze_read || ph == bench_phase::maze_back) &&
                       !t_.step_done;
     if (t_.moving_phase) {
         t_.po = s_prim.step(t_.pose, t_.dt_s, t_.now_us);

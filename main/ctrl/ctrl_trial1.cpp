@@ -282,7 +282,8 @@ void ctrl_loop::sequence() noexcept {
         servo_step(tapped1, tapped, held);
     } else if (ph_ == bench_phase::calib) {
         calib_step(tapped1, tapped, held);
-    } else if (ph_ == bench_phase::maze || ph_ == bench_phase::maze_turn || ph_ == bench_phase::maze_drive) {
+    } else if (ph_ == bench_phase::maze || ph_ == bench_phase::maze_turn || ph_ == bench_phase::maze_drive ||
+               ph_ == bench_phase::maze_read || ph_ == bench_phase::maze_back) {
         maze_step(tapped1, tapped, held);
     } else if (idle) {
         task_select(tapped, held, spinning_up);
@@ -529,7 +530,8 @@ void ctrl_loop::next_step() noexcept {
                            ph != bench_phase::plan && !(ph == bench_phase::recover && rec_step_ != 2u) &&
                            !(ph == bench_phase::aim && aim_leg_ != 0u)) ||
                           t_.step_done;
-    if (finished && (ph == bench_phase::maze_turn || ph == bench_phase::maze_drive)) {
+    if (finished && (ph == bench_phase::maze_turn || ph == bench_phase::maze_drive ||
+                     ph == bench_phase::maze_read || ph == bench_phase::maze_back)) {
         maze_move_done(t_.step_done || t_.po.status == perabot::control::primitive_status::completed);
         return;
     }

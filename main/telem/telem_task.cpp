@@ -3,12 +3,17 @@
 #include <cinttypes>
 #include <cstring>
 
+#include "crc.h"
 #include "esp_heap_caps.h"
+#include "nvs.h"
 #include "leds.h"
 
 namespace perabot::app {
 
 namespace {
+
+constexpr uint32_t k_clues_magic = 0x314D5A43u;  // "CZM1"
+hal::EspNvsStore s_nvs;
 
 const char* source_name(uint8_t id) {
     switch (static_cast<core::task_id>(id)) {
@@ -84,6 +89,8 @@ void telem_task(void*) {
     led_event led_ev = led_event::none;
     uint64_t led_ev_start_us = 0ull;
     uint8_t led_step_printed = 0xFFu;
+    uint32_t clues_saved = s_clues_save_req.load();
+    bool nvs_ready = false;
 
     for (;;) {
         (void)xTaskDelayUntil(&wake, ticks_at_least_one(static_cast<uint32_t>(timing::telem_frame_period_us / 1000ull)));
@@ -142,6 +149,19 @@ void telem_task(void*) {
                           s_tasks_ok.load() ? "tasks ok" : "TASK MISSING",
                           static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
                           static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+            (void)s_ch_telem.push_text(now_us, line);
+        }
+        // Trial 2 clues -> NVS (Trial 3 after a restart reads them). Here, not in CTRL: a flash write stalls the caches.
+        if (s_clues_save_req.load() != clues_saved) {
+            clues_saved = s_clues_save_req.load();
+            core::maze_clues c = s_clues;
+            c.magic = k_clues_magic;
+            c.version = 1u;
+            c.crc32 = 0u;
+            c.crc32 = core::crc32(reinterpret_cast<const uint8_t*>(&c), sizeof(c));
+            const bool ok = (nvs_ready || (nvs_ready = s_nvs.init("perabot"))) && s_nvs.save_blob("maze_clues", &c, sizeof(c));
+            char line[48];
+            std::snprintf(line, sizeof(line), "clues: %s NVS", ok ? "saved to" : "FAILED to save to");
             (void)s_ch_telem.push_text(now_us, line);
         }
         // An uploaded image confirms itself once it has shown it can take the next upload (and ran 10 s).

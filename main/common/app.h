@@ -24,6 +24,7 @@
 #include "cube_complete.h"
 #include "encoders.h"
 #include "escape.h"
+#include "explorer.h"
 #include "expander.h"
 #include "i2c.h"
 #include "imu.h"
@@ -49,6 +50,7 @@
 #include "start_exit.h"
 #include "telem.h"
 #include "triple_buffer.h"
+#include "turns.h"
 #include "types.h"
 #include "uart.h"
 #include "udp_link.h"
@@ -71,7 +73,9 @@ enum class bench_phase : uint8_t {
     calib = 18,  // task 4: calibration bench (maze look, colour trace)
     maze = 19,        // task 2: standing (maze lock, waiting for go, deciding the next cell)
     maze_turn = 20,   // task 2: turning on the spot at a cell centre
-    maze_drive = 21   // task 2: driving to the next cell centre
+    maze_drive = 21,  // task 2: driving to the next cell centre
+    maze_read = 22,   // task 2: driving into a dead end (colour sensor over its centre)
+    maze_back = 23    // task 2: reversing out of a dead end to the cell it came from
 };
 
 // One-shot LED animations on index 0 (setup feedback).
@@ -264,6 +268,12 @@ extern std::atomic<bool> s_maze_on;              // CTRL -> PERCEPT: Trial 2 maz
 extern std::atomic<uint32_t> s_maze_lock_req;    // CTRL -> PERCEPT: (re)lock now, new evidence
 extern std::atomic<uint32_t> s_maze_applied;     // CTRL -> PERCEPT: the lock seq CTRL has applied to the pose
 extern std::atomic<uint32_t> s_maze_report_req;  // CTRL -> PERCEPT: print the maze lines and edges
+extern std::atomic<uint64_t> s_maze_path_cells;  // CTRL -> PERCEPT: bit per cell index, on the clue path (record 48)
+extern std::atomic<uint64_t> s_maze_read_cells;  // CTRL -> PERCEPT: bit per cell index, dead ends read
+// Trial 2 clues: CTRL fills s_clues once, then bumps s_clues_save_req; TELEM saves it to NVS (flash writes stall
+// both cores' caches for ms: never from CTRL).
+extern core::maze_clues s_clues;
+extern std::atomic<uint32_t> s_clues_save_req;
 extern std::atomic<bool> s_tasks_ok;             // app_main -> TELEM: false = a task could not be created
 extern std::atomic<bool> s_collect;              // CTRL -> PERCEPT, SENSOR_IO: gather the START fix data
 extern std::atomic<uint32_t> s_loc_request;      // CTRL -> PLAN: fit the START corner now

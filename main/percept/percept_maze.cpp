@@ -151,6 +151,8 @@ uint8_t mz_walls(uint8_t c, uint8_t r) {
 void mz_send_cells(uint64_t now_us) {
     constexpr uint8_t cols = perception::maze_evidence::k_cols;
     constexpr uint8_t rows = perception::maze_evidence::k_rows;
+    const uint64_t path_cells = s_maze_path_cells.load();
+    const uint64_t read_cells = s_maze_read_cells.load();
     core::telem_maze_cells rec{};
     rec.cols = cols;
     rec.rows = rows;
@@ -162,8 +164,16 @@ void mz_send_cells(uint64_t now_us) {
             core::telem_maze_cell& cell = rec.cells[rec.count];
             cell.index = static_cast<uint8_t>(r * cols + c);
             cell.walls = mz_walls(c, r);
-            cell.tile = 0u;
-            cell.cell_flags = static_cast<uint8_t>((s_mz_visited >> cell.index) & 1u);
+            // Dead end = 3 known walls + 1 known opening (not the entry / exit cell); tile 3 until CTRL has read it.
+            const bool door = (c == geometry::maze_entry_col && r == geometry::maze_entry_row) ||
+                              (c == geometry::maze_exit_col && r == geometry::maze_exit_row);
+            const uint8_t wb = cell.walls & 0x0Fu;
+            const bool dead = !door && (cell.walls & 0xF0u) == 0xF0u &&
+                              (wb == 0x7u || wb == 0xBu || wb == 0xDu || wb == 0xEu);
+            const bool read = ((read_cells >> cell.index) & 1u) != 0u;
+            cell.tile = (dead && !read) ? 3u : 0u;  // colours: not read yet (no papers, 7 Dec)
+            cell.cell_flags = static_cast<uint8_t>(((s_mz_visited >> cell.index) & 1u) | (dead ? 2u : 0u) |
+                                                   (((path_cells >> cell.index) & 1u) != 0u ? 4u : 0u));
             if (++rec.count == 11u) {
                 (void)s_ch_percept.push(now_us, core::telem_record_type::maze_cells, &rec, sizeof(rec));
                 rec.count = 0u;
