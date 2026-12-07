@@ -36,7 +36,8 @@ bool plan_alloc_buffers() {
     s_show_p = static_cast<uint8_t*>(heap_caps_malloc(tuning::max_grid_cells, MALLOC_CAP_SPIRAM));
     s_clear_p = static_cast<uint8_t*>(heap_caps_malloc(tuning::max_grid_cells, MALLOC_CAP_SPIRAM));
     s_plan_p = static_cast<plan_msg*>(heap_caps_malloc(sizeof(plan_msg), MALLOC_CAP_SPIRAM));
-    return s_comp_p != nullptr && s_inf_p != nullptr && s_cubes_p != nullptr && s_show_p != nullptr &&
+    const bool maze_ok = plan_maze_alloc();
+    return maze_ok && s_comp_p != nullptr && s_inf_p != nullptr && s_cubes_p != nullptr && s_show_p != nullptr &&
            s_clear_p != nullptr && s_plan_p != nullptr;
 }
 

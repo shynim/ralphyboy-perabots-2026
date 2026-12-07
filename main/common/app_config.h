@@ -174,7 +174,10 @@ inline constexpr uint16_t k_maze_max_cells = 90u;             // a stuck explore
 inline constexpr uint64_t k_maze_look_us = 2000000ull;        // facing an unknown edge: then it is taken as a wall
 inline constexpr uint64_t k_maze_dwell_us = 600000ull;        // in a dead end: the colour read
 inline constexpr uint64_t k_maze_settle_us = 1500000ull;      // after the lock, before the first move (votes)
-inline constexpr float k_maze_exit_out_m = 0.30f;             // past the exit cell's centre, out of the maze
+inline constexpr float k_maze_exit_out_m = 0.30f;
+// Straight runs: this far before the leg's last cell centre CTRL asks PLAN about that cell; "straight on" = the next
+// cell is added to the leg (no stop). The answer takes ~20-60 ms; the follower slows only in the last few cm.
+inline constexpr float k_maze_ask_ahead_m = 0.10f;             // past the exit cell's centre, out of the maze
 // Sonar pose fixes against known walls (L / R = centring, F = the front-wall reset): an echo within k_maze_fix_gate_m
 // of the distance the wall's measured line gives moves the pose by k_maze_fix_gain of the difference, at most
 // k_maze_fix_max_m per ping (pose_estimator clamps a step to 5 mm and would re-apply a clamped one).

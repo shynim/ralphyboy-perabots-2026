@@ -67,12 +67,12 @@ components/
                       wall_fix sonar_placer sonar_grow (Trial 1 v2)
   estimation/         pose_history pose_estimator
   control/            wheel_pi path_follower governor primitives trapezoid_profile
-  planning/           astar start_exit escape maze_model turns
+  planning/           astar start_exit escape maze_model turns explorer
 host_test/            test_*.cpp standalone mains (+ old Windows .exe)
 ```
 Trial 2 (7 Dec): perception `maze_evidence` (per-segment walls + robust grid fit) `wall_fit` (maze lock);
 tools/maze_beams.py + host_test/replay_maze.cpp replay a run's beams vs the Figure 1 maze.
-**Not written yet:** drivers `line pixels arm ui`; perception `tiles`; planning `explorer board_solver line_graph`; `mission/`, `system/`, `host_test/CMakeLists.txt`. Old `trial1_runner` (removed 3 Dec) is in git history for `mission/trial1`.
+**Not written yet:** drivers `line pixels arm ui`; perception `tiles`; planning `board_solver line_graph`; `mission/`, `system/`, `host_test/CMakeLists.txt`. Old `trial1_runner` (removed 3 Dec) is in git history for `mission/trial1`.
 
 ## API index (public surface; grep the header for full args)
 **core/types.h** enums: `sample_status health_state robot_mode mission_state trial_id colour_class line_pattern primitive_type motion_status arm_state dir_state button_id button_event_type system_event_type device_id task_id`.
@@ -86,7 +86,7 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
 **estimation**: `pose_estimator(init step latest set_wheel_scale)`, `pose_history(push sample_at newest oldest size clear)` cap 256.
 **perception**: `occupancy_grid(init add_ray add_point_hit(x,y,w,near) state evidence fixed clear_fixed world_to_cell snapshot(out,now,mark_unconfirmed) source_cells)`; `map_builder(add_sector(sector, pose_history) grid)`; `deskew`/`scan_assembler`; `complete_cubes(src, out, cube_m, view*, cube_complete_opts{require_face face_cells face_min_m boxes max_boxes})`; wall_fix.h `fit_start_walls(x,y,n,cx,cy,params)→wall_fix_result{ok rot_rad dx_m dy_m ...}` `apply_wall_fix`; sonar_placer.h `sonar_placer::add(id, r, sx, sy, axis, t_us)→sonar_place{echo placed face x_m y_m ...}`; corner_fit.h `fit_start_corner fit_start_sonars predict_start_sonar`; sonar_fusion.h `sonar_filter::update(id, range, sx, sy, axis)→{confirmed range_m streak}`, `fuse_sonar_echo(grid, sx, sy, axis, r, half_beam, weight, near)→wall/reinforced/beside/placed/lidar_free/outside`.
 **control**: `wheel_pi(set_gains reset step(target, speed, pos_m, dt))`, `path_follower(track set_path replace_path)`, `governor` (unused, see below), `primitives(start_stop start_drive_distance start_turn_to start_turn_by start_follow_path update_path step path_track)`.
-**planning**: `plan_astar_bounded`, `smooth_path(..., pivot_rule*)`, `escape_start`, `obstacle_clearance_m`, `first_blocked_point`; start_exit.h `plan_start_exit start_footprint_clearance`; escape.h `gather_obstacle_points footprint_clearance_m plan_escape(pose, ox, oy, n, escape_params)→escape_plan{ok spin_here first_m turn_rad second_m}`.
+**planning**: `plan_astar_bounded`, `smooth_path(..., pivot_rule*)`, `escape_start`, `obstacle_clearance_m`, `first_blocked_point`; start_exit.h `plan_start_exit start_footprint_clearance`; escape.h `gather_obstacle_points footprint_clearance_m plan_escape(pose, ox, oy, n, escape_params)→escape_plan{ok spin_here first_m turn_rad second_m}`. explorer.h `explore_next(model, c, r, h, explore_work&)→explore_step{action move/look/read/done dir target edge stops reads tour_units exact exit_route}` (tour over unread dead ends + maybe-dead-end cells + path-deciding edges, ending at the exit; not reentrant: PLAN only; `work.commit_key = k_no_commit` per run).
 
 ## Hardware facts and calibration (measured; values live in config headers)
 - Motors: TB6612 channel A = RIGHT, B = LEFT (handled in pins.h). Left encoder counts negative forward (`encoder_sign_left -1`). cpr 1430, rail 8 V, N20 motors. Motor ID: Km 0.120 m/s/V, bias 0.78 V, Tm 118 ms. wheel_pi kp 14.5 ki 2268; the "integral" is position error vs encoder distance. motor_driver reverses a wheel only past 0.8 V opposite.
@@ -99,7 +99,9 @@ Structs: `imu_sample wheel_sample line_sample sonar_sample lidar_sector obstacle
 ## Trial 2 (main/, task 2), 7 Dec
 Status, decisions and results: main/README.md (task 2) + auto-memory trial2-progress. Steps 0-4 done (lock, wall
 evidence, left-hand cell moves out of the exit); colour sensor parked (no papers yet). Home maze = rulebook Figure 1
-layout but ~25.8 x 25.6 cm pitch with segments up to 5 cm off their line. Next: step 5 explorer.
+layout but ~25.8 x 25.6 cm pitch with segments up to 5 cm off their line. Step 5 explorer: first full run 7 Dec
+(20261207_180654) clues + all 85 edges right, 64 cells 300 s (greedy order); then the tour explorer on PLAN
+(`plan/plan_maze.cpp`, host_test/test_maze_explore). Next: robot run of the tour explorer, then step 6 speed.
 
 ## Trial 1 bench (main/) behaviour, 6 Dec
 - Power-on: nothing runs (LiDAR motor off via `set_motor_enabled(false)`, sonars silent, LEDs off). Button 2 tap (< 0.6 s) cycles task 1 -> 2 -> 3, LED index 0 blinks red / green / blue; hold 1 s = confirm (double white blink, 3 red = refused). Task 1: LiDAR on, the run starts when rpm is in band (>= 1.5 s, gives up after 10 s); tasks 2/3 only confirm (not written). Done / halted -> LiDAR + sonars off. During a run index 0 shows the phase colour. Button 1: short = LED self-test, held 3 s while idle = boot the other OTA slot. **Works on the robot (6 Dec, f1286dc). Next: button 1 + LED index 1 (user will specify).**

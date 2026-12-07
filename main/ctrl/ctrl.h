@@ -77,6 +77,8 @@ private:
     void maze_turn_to(uint8_t h) noexcept;    // turn on the spot only (a look)
     void maze_finish() noexcept;              // explored: the clues, NVS, then the route out
     void maze_drive_to(int c, int r) noexcept;
+    void maze_run_ahead() noexcept;           // driving: pass cell centres, ask ahead, lengthen a straight run
+    void maze_arrive(int c, int r) noexcept;  // a cell centre reached (stopping there or passing through)
     void maze_move_done(bool ok) noexcept;    // from next_step
     void maze_sonar_fixes() noexcept;         // driving: pose corrections from the L / R / F sonars and known walls
     bool maze_sonar_fix(uint8_t id, float range_m, int max_cells, float& res_m) noexcept;
@@ -152,6 +154,14 @@ private:
     planning::maze_model km_{};       // the explorer's maze: PERCEPT's edges, visited cells, edges given up on
     uint8_t maze_forced_[(maze_view::k_edges + 7) / 8]{};  // edges taken as walls after a look (maze_view::index)
     int16_t maze_look_idx_ = -1;      // the edge being looked at (maze_view::index), -1 none
+    uint8_t maze_look_c_ = 0u;        // ... as cell + side
+    uint8_t maze_look_r_ = 0u;
+    uint8_t maze_look_side_ = 0u;
+    bool maze_asked_ = false;         // an explorer question to PLAN is open (s_maze_asks)
+    bool maze_ask_new_run_ = true;    // the next question starts a run (PLAN forgets its commitment)
+    bool maze_ask_late_ = false;
+    uint32_t maze_ask_seq_ = 0u;
+    uint64_t maze_ask_us_ = 0ull;
     uint64_t maze_look_us_ = 0ull;    // facing it since
     bool maze_turn_only_ = false;     // the maze_turn is a look (no drive after it)
     bool maze_finishing_ = false;     // explored: driving the route out
@@ -159,14 +169,24 @@ private:
     int8_t maze_read_r_ = 0;
     float maze_read_in_m_ = 0.0f;     // how far it drove in (back out the same)
     uint64_t maze_dwell_us_ = 0ull;   // in the dead end since (0 = not dwelling)
+    uint64_t maze_here_us_ = 0ull;    // standing in an unread dead end (reached by a move) since: reading it
     uint16_t maze_looks_ = 0u;
     uint16_t maze_reads_ = 0u;
     uint32_t maze_ping_ms_[k_sonars]{};
     int16_t maze_lat_mm_ = 0;         // this leg: last side-sonar residual, front residual, corrections
     int16_t maze_fwd_mm_ = 0;
     uint16_t maze_fixes_ = 0u;
-    float maze_px_[2]{};
-    float maze_py_[2]{};
+    // The leg being driven: point 0 = where it started, then cell centres (a straight run through several cells: the
+    // next cell is added while driving if PLAN says go on straight there), the last may be the point out of the exit.
+    static constexpr uint8_t k_maze_run_max = maze_view::k_rows + 2u;
+    float maze_px_[k_maze_run_max]{};
+    float maze_py_[k_maze_run_max]{};
+    int8_t maze_run_c_[k_maze_run_max]{};  // the cell of each point (-1: the point out of the exit)
+    int8_t maze_run_r_[k_maze_run_max]{};
+    uint8_t maze_run_n_ = 0u;               // points in the leg
+    uint8_t maze_run_next_ = 1u;            // the first point not passed yet
+    bool maze_pre_asked_ = false;           // PLAN asked about the leg's last cell (go on straight?)
+    uint32_t maze_pre_seq_ = 0u;
     // A pose correction for the next tick's estimator step (<= 4 mm: the estimator re-applies a clamped one).
     core::pose_correction corr_{};
     bool corr_pending_ = false;

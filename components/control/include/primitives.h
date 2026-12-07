@@ -99,6 +99,8 @@ public:
     void update_path(const float* path_x_m,
                      const float* path_y_m,
                      size_t path_len) noexcept;
+    // The timeout counts again from now (a path that was lengthened while being driven).
+    void restart_timeout(uint64_t now_us) noexcept { start_time_us_ = now_us; }
 
     primitive_output step(const core::pose& current_pose,
                           float dt_s,

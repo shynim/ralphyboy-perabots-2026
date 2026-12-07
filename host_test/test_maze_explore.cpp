@@ -4,6 +4,7 @@
 // (turn so a side sonar faces the edge) reveals it. Checks: it ends, never drives through an edge not known open,
 // visits every reachable dead end, and the known shortest entry -> exit path is as short as the true one.
 #include <cassert>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 
@@ -22,6 +23,9 @@ constexpr uint8_t C = maze_model::k_cols;
 constexpr uint8_t R = maze_model::k_rows;
 
 uint32_t s_rng = 4242u;
+bool s_wide = false;    // LiDAR along all 4 directions (360 deg), not only ahead
+bool s_oracle = false;
+double s_max_us = 0.0;  // the whole maze known from the start: the best possible run (a lower bound)
 uint32_t rnd() {
     s_rng = s_rng * 1664525u + 1013904223u;
     return s_rng >> 8;
@@ -92,15 +96,18 @@ void sense(const maze_model& truth, maze_model& k, uint8_t c, uint8_t r, heading
     reveal(truth, k, c, r, h);
     reveal(truth, k, c, r, planning::turn_left(h));
     reveal(truth, k, c, r, planning::turn_right(h));
-    uint8_t cc = c, rr = r;
-    for (int i = 0; i < 3 && truth.edge(cc, rr, h) == edge_state::open; ++i) {
-        uint8_t nc = 0u, nr = 0u;
-        if (!maze_model::neighbour(cc, rr, h, nc, nr)) break;
-        cc = nc;
-        rr = nr;
-        if (rnd() % 10u < 7u) reveal(truth, k, cc, rr, planning::turn_left(h));
-        if (rnd() % 10u < 7u) reveal(truth, k, cc, rr, planning::turn_right(h));
-        if (rnd() % 10u < 7u) reveal(truth, k, cc, rr, h);
+    for (uint8_t q = 0u; q < (s_wide ? 4u : 1u); ++q) {
+        const heading4 a = static_cast<heading4>((static_cast<uint8_t>(h) + q) & 3u);
+        uint8_t cc = c, rr = r;
+        for (int i = 0; i < 3 && truth.edge(cc, rr, a) == edge_state::open; ++i) {
+            uint8_t nc = 0u, nr = 0u;
+            if (!maze_model::neighbour(cc, rr, a, nc, nr)) break;
+            cc = nc;
+            rr = nr;
+            if (rnd() % 10u < 7u) reveal(truth, k, cc, rr, planning::turn_left(a));
+            if (rnd() % 10u < 7u) reveal(truth, k, cc, rr, planning::turn_right(a));
+            if (rnd() % 10u < 7u) reveal(truth, k, cc, rr, a);
+        }
     }
 }
 
@@ -115,16 +122,47 @@ result run(const maze_model& truth, bool verbose) {
     heading4 h = heading4::east;
     k.set_visited(c, r);
     sense(truth, k, c, r, h);
+    if (s_oracle) {
+        for (uint8_t rr = 0u; rr < R; ++rr) {
+            for (uint8_t cc = 0u; cc < C; ++cc) {
+                for (uint8_t q = 0u; q < 4u; ++q) reveal(truth, k, cc, rr, static_cast<heading4>(q));
+            }
+        }
+    }
     result res{};
+    static planning::explore_work w;
+    w.commit_key = planning::k_no_commit;
     for (;;) {
-        assert(++res.steps < 400);
-        const planning::explore_step s = planning::explore_next(k, c, r, h);
+        ++res.steps;
+        if (res.steps == 330) verbose = true;
+        assert(res.steps < 400);
+        const auto t0 = std::chrono::steady_clock::now();
+        const planning::explore_step s = planning::explore_next(k, c, r, h, w);
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+        if (us > s_max_us) s_max_us = us;
         if (verbose) {
-            std::printf("  at %u,%u h%u: action %u dir %u target %u,%u\n", c, r, static_cast<unsigned>(h),
-                        static_cast<unsigned>(s.action), static_cast<unsigned>(s.dir), s.target_c, s.target_r);
+            std::printf("  at %u,%u h%u: action %u dir %u target %u,%u stops %u reads %u tour %u%s\n", c, r,
+                        static_cast<unsigned>(h), static_cast<unsigned>(s.action), static_cast<unsigned>(s.dir),
+                        s.target_c, s.target_r, s.stops, s.reads, s.tour_units, s.exact ? "" : " heur");
         }
         if (s.action == explore_action::done) {
             assert(s.complete);
+            // The drive out, as the robot does it: the explorer's done steps to the exit cell, then one cell out.
+            uint8_t guard = 0u;
+            planning::explore_step d = s;
+            while (!(c == g::maze_exit_col && r == g::maze_exit_row)) {
+                assert(d.exit_route && ++guard < 40u);
+                assert(k.edge(c, r, d.dir) == edge_state::open);
+                uint8_t nc = 0u, nr = 0u;
+                assert(maze_model::neighbour(c, r, d.dir, nc, nr));
+                c = nc;
+                r = nr;
+                h = d.dir;
+                ++res.moves;
+                d = planning::explore_next(k, c, r, h, w);
+                assert(d.action == explore_action::done);
+            }
+            ++res.moves;
             break;
         }
         if (s.action == explore_action::look) {
@@ -141,7 +179,7 @@ result run(const maze_model& truth, bool verbose) {
             assert(nc == s.target_c && nr == s.target_r && k.dead_end(nc, nr));
             k.set_visited(nc, nr);
             sense(truth, k, nc, nr, s.dir);
-            ++res.moves;  // in and back out (reverse): the heading stays
+            res.moves += 2;  // in and back out (reverse): the heading stays
             continue;
         }
         c = nc;
@@ -180,10 +218,12 @@ result run(const maze_model& truth, bool verbose) {
 
 int main(int argc, char** argv) {
     const int n = (argc > 1) ? std::atoi(argv[1]) : 300;
+    s_wide = argc > 2 && argv[2][0] == 'w';
+    s_oracle = argc > 2 && argv[2][0] == 'o';
     {
         maze_model f;
         figure1(f);
-        const result rf = run(f, true);
+        const result rf = run(f, argc > 3);
         std::printf("figure 1: %d steps, %d moves, %d cells visited, path %s, turns %s\n", rf.steps, rf.moves,
                     rf.cells, rf.len_ok ? "ok" : "WRONG", rf.turns_ok ? "ok" : "differ");
         assert(rf.len_ok);
@@ -192,7 +232,10 @@ int main(int argc, char** argv) {
     for (int i = 0; i < n; ++i) {
         maze_model t;
         random_maze(t, i % 4);
-        const result rr = run(t, false);
+        const uint32_t seed = s_rng;
+        const char* tr = std::getenv("TRACE");
+        const result rr = run(t, tr != nullptr && std::atoi(tr) == i);
+        if (rr.moves > 75) std::printf("  maze %d: %d moves (seed %u)\n", i, rr.moves, seed);
         assert(rr.len_ok);
         sum_cells += rr.cells;
         sum_moves += rr.moves;
@@ -201,6 +244,7 @@ int main(int argc, char** argv) {
     }
     std::printf("%d mazes: mean %.1f cells visited, mean %.1f moves (max %d), %d with tied paths' turns differing\n",
                 n, static_cast<double>(sum_cells) / n, static_cast<double>(sum_moves) / n, max_moves, turn_diff);
+    std::printf("slowest explore_next: %.0f us (host)\n", s_max_us);
     std::printf("test_maze_explore: ok\n");
     return 0;
 }

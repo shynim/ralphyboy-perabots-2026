@@ -45,16 +45,25 @@ turn on.
   `tools/maze_beams.py <dashboard log dir> > beams.txt`, then `host_test/replay_maze.cpp` (checks against Figure 1).
   PERCEPT sends CTRL a `maze_view` (lines + edges) every 100 ms and the dashboard the cells every second (record 48:
   walls yellow, visited cells green, Map tab "robot map").
-- **Button 2 tap = go / stop.** Step 5 explorer (`planning/explorer`): at each cell centre `explore_next` picks
-  *move* (one cell, only through edges known open; turns on the spot, straight legs on the corridor centreline),
-  *look* (an unknown edge that matters: of a cell that could still be a dead end, or on an optimistic shortest path;
-  turn so a side sonar faces it, still unknown after 2 s = taken as a wall, `maze: edge c,r S unknown: wall`),
-  *read* (an unvisited dead end: drive in until the colour sensor is over its centre, dwell 0.6 s, reverse out;
-  `read c,r`, `back at c,r`) or *done*. Done: `clues: blue B green G right R left L` + `clues: path N cells` (shortest
-  known entry -> exit path, turns not counted in the entry or exit cell), saved to NVS by TELEM (`clues: saved to
-  NVS`), record 48 marks dead ends (tile 3 = not read) and the path (flag b2); then the shortest known route out of
-  the exit (30 cm past its centre): `maze: out, N cells, T s`. Colours are not read yet (no papers): blue/green = 0.
-  Stop inside a dead end: go = back out first. Stops after 90 cells (a stuck explorer).
+- **Button 2 tap = go / stop.** Step 5 explorer (`planning/explorer`, run on PLAN: `plan/plan_maze.cpp`; CTRL asks
+  at each cell centre and stands until the answer). It plans the whole rest of the run as one tour and replans at
+  every cell: stops = unread dead ends (at the neighbour, facing in), cells that could still be dead ends (also those
+  not reachable yet, planned through unknown edges as if open, so a region is finished before it is left), and
+  unknown edges that decide the shortest path; cost = cells + 0.3 per 90 deg turn (Dijkstra over cell x heading);
+  the tour ends at the exit. Order: exact (Held-Karp) up to 11 stops, else a heuristic tour per possible first stop;
+  the stop chosen last time is kept unless another plan saves > 0.8 cell (no back and forth). PLAN logs each answer:
+  `tour S st R rd C c ex|heu m|l|r|d Tms`. Steps: *move* one cell (only through edges known open), *look* (turn so a
+  side sonar faces an unknown edge on its own cell; still unknown after 2 s = a wall, `maze: edge c,r S unknown:
+  wall`), *read* (drive in until the colour sensor is over the centre, dwell 0.6 s, reverse out; `read c,r`, `back
+  at c,r`), *done*: `clues: blue B green G right R left L` + `clues: path N cells`, saved to NVS by TELEM (`clues:
+  saved to NVS`), record 48 marks dead ends (tile 3 = not read) and the path (flag b2); then the explorer's route to
+  the exit cell and out (30 cm past its centre): `maze: out, N cells, T s`. Colours are not read yet (no papers):
+  blue/green = 0. Stop inside a dead end: go = back out first. Stops after 90 cells.
+  Straight runs (no stop per cell): 10 cm before the leg's last centre CTRL asks PLAN about that cell; "straight on"
+  (a move or the exit route in the same direction, or out of the exit) adds the next cell to the path being followed
+  (`update_path`, the timeout restarts). Cells passed print their `cell ...` line as the robot passes the centre.
+  Host: `host_test/test_maze_explore.cpp [n] [n|w|o]` (narrow / 360 deg sight / whole maze known = the lower bound):
+  1000 mazes 50.7 / 49.5 / 46.6 cells driven incl. the drive out (greedy nearest-first was 63.9 / 59.5).
 - **Pose fixes while driving straight:** every new L / R / F echo is compared with the distance to the known wall it
   should hear (that segment's measured position ± half the wall thickness; F looks up to 2 open cells ahead). The
   leg's target is the cell centre between its real walls (one wall: half a cell from it). Within 4 cm: 30 % of the

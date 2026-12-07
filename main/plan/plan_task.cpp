@@ -159,6 +159,7 @@ void plan_task(void*) {
         const uint64_t now_us = s_clock.now_us();
         const uint64_t period_us = now_us - prev_us;
         prev_us = now_us;
+        plan_maze_step(now_us);
 
         // A new run's map: forget the last run's kept cubes, no-go marks and relax level.
         const uint32_t e = s_map_epoch.load();

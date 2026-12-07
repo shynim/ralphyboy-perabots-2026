@@ -35,6 +35,10 @@ extern uint8_t s_plan_relax;             // the level the current plan was made 
 extern float s_esc_x[k_escape_points];   // obstacle points for plan_escape
 extern float s_esc_y[k_escape_points];
 
+// ---- Trial 2 explorer (plan_maze.cpp)
+bool plan_maze_alloc();               // its scratch in PSRAM (once, at boot)
+void plan_maze_step(uint64_t now_us);  // answers CTRL's explorer question, if a new one is waiting
+
 // ---- map work (plan_map.cpp)
 // The plan as points (type 14, tag 255), in path order.
 void send_plan(uint64_t now_us, const plan_msg& p);

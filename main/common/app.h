@@ -184,6 +184,21 @@ struct maze_view {
     }
 };
 
+// Trial 2 explorer on PLAN: CTRL asks at a cell centre (the maze as it knows it, its cell and heading), PLAN answers
+// the next step (planning::explore_next) with the same seq.
+struct maze_ask {
+    uint32_t seq;
+    planning::maze_model model;
+    uint8_t c;
+    uint8_t r;
+    planning::heading4 h;
+    bool new_run;  // forget the stop committed to in the last run
+};
+struct maze_answer {
+    uint32_t seq;
+    planning::explore_step step;
+};
+
 // The way out of the START corner, PLAN -> CTRL (computed on the ESP32 with the fix).
 struct exit_msg {
     uint32_t seq;
@@ -235,6 +250,8 @@ extern core::mailbox<core::imu_sample> s_imu_mbox;
 extern core::mailbox<loc_result> s_loc_mbox;          // PLAN -> CTRL
 extern core::mailbox<maze_lock_msg> s_maze_lock_mbox;  // PERCEPT -> CTRL
 extern core::triple_buffer<maze_view> s_maze_views;    // PERCEPT -> CTRL
+extern core::triple_buffer<maze_ask> s_maze_asks;      // CTRL -> PLAN: the explorer question at a cell centre
+extern core::triple_buffer<maze_answer> s_maze_answers;  // PLAN -> CTRL: its next step
 extern core::mailbox<exit_msg> s_exit_mbox;           // PLAN -> CTRL
 extern core::mailbox<escape_msg> s_escape_mbox;       // PLAN -> CTRL
 extern core::mailbox<nogo_msg> s_nogo_mbox;           // CTRL -> PLAN

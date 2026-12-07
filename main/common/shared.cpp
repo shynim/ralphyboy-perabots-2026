@@ -28,6 +28,8 @@ core::mailbox<core::imu_sample> s_imu_mbox;
 core::mailbox<loc_result> s_loc_mbox;
 core::mailbox<maze_lock_msg> s_maze_lock_mbox;
 core::triple_buffer<maze_view> s_maze_views;
+core::triple_buffer<maze_ask> s_maze_asks;
+core::triple_buffer<maze_answer> s_maze_answers;
 core::mailbox<exit_msg> s_exit_mbox;
 core::mailbox<escape_msg> s_escape_mbox;
 core::mailbox<nogo_msg> s_nogo_mbox;

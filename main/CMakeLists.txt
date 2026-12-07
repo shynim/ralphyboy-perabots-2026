@@ -17,6 +17,7 @@ idf_component_register(
     "plan/plan_map.cpp"
     "plan/plan_localise.cpp"
     "plan/plan_task.cpp"
+    "plan/plan_maze.cpp"
     "telem/leds.cpp"
     "telem/telem_task.cpp"
   INCLUDE_DIRS
