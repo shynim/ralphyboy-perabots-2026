@@ -89,6 +89,7 @@ void ctrl_loop::halt(uint64_t now_us, const char* why) noexcept {
     s_mapping.store(false);
     s_collect.store(false);
     s_maze_on.store(false);
+    use_maze_limits(false);
     servo_release();
     s_motors.safe();
     motors_on(false);

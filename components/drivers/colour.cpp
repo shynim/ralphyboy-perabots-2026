@@ -77,7 +77,7 @@ void colour_driver::begin_phase(uint8_t index, uint64_t now_us) noexcept {
 }
 
 void colour_driver::start_trace(uint64_t now_us, uint32_t phase_us) noexcept {
-    if (adc_ == nullptr) return;
+    if (adc_ == nullptr || reading_) return;
     phase_us_ = phase_us;
     done_ready_ = false;
     has_last_ = false;
@@ -85,8 +85,78 @@ void colour_driver::start_trace(uint64_t now_us, uint32_t phase_us) noexcept {
     begin_phase(0u, now_us);
 }
 
+void colour_driver::start_read(uint64_t now_us, uint32_t off_settle_us, uint32_t settle_us, uint32_t avg_us) noexcept {
+    if (adc_ == nullptr || busy()) return;
+    off_settle_us_ = off_settle_us;
+    settle_us_ = settle_us;
+    avg_us_ = avg_us;
+    reading_ = true;
+    read_phase_ = 0u;
+    read_sum_ = 0u;
+    read_n_ = 0u;
+    read_bad_ = false;
+    read_ = core::colour_sample{};
+    led_ = colour_led::off;
+    phase_start_us_ = now_us;
+}
+
+void colour_driver::read_step(uint64_t now_us, bool ok, uint16_t raw) noexcept {
+    const uint64_t dt_us = now_us - phase_start_us_;
+    const uint32_t settle = (read_phase_ == 0u) ? off_settle_us_ : settle_us_;
+    if (dt_us >= settle && ok) {
+        read_sum_ += raw;
+        ++read_n_;
+    }
+    if (dt_us < static_cast<uint64_t>(settle) + avg_us_) return;
+    if (read_n_ == 0u) read_bad_ = true;
+    const uint16_t mean = (read_n_ > 0u) ? static_cast<uint16_t>((read_sum_ + read_n_ / 2u) / read_n_) : 0u;
+    switch (read_phase_) {
+        case 0u: read_.raw_off = mean; break;
+        case 1u: read_.raw_r = mean; break;
+        case 2u: read_.raw_g = mean; break;
+        default: read_.raw_b = mean; break;
+    }
+    read_sum_ = 0u;
+    read_n_ = 0u;
+    phase_start_us_ = now_us;
+    ++read_phase_;
+    if (read_phase_ < 4u) {
+        led_ = (read_phase_ == 1u) ? colour_led::red : (read_phase_ == 2u) ? colour_led::green : colour_led::blue;
+        return;
+    }
+    reading_ = false;
+    led_ = colour_led::off;
+    read_.timestamp_us = now_us;
+    read_.seq = ++read_seq_;
+    read_.status = read_bad_ ? core::sample_status::invalid : core::sample_status::ok;
+    read_.colour = core::colour_class::colour_unknown;
+    read_.confidence = 0.0f;
+    if (read_ready_) ++drop_count_;
+    read_ready_ = true;
+}
+
+bool colour_driver::take_read(core::colour_sample& out) noexcept {
+    if (!read_ready_) return false;
+    out = read_;
+    read_ready_ = false;
+    return true;
+}
+
 void colour_driver::step(uint64_t now_us) noexcept {
-    if (!tracing_ || adc_ == nullptr) return;
+    if (!busy() || adc_ == nullptr) return;
+    if (reading_) {
+        uint16_t raw = 0u;
+        const bool ok = adc_->read_raw(raw);
+        if (ok) {
+            last_ok_us_ = now_us;
+            last_raw_ = raw;
+            has_last_ = true;
+        } else {
+            ++error_count_;
+        }
+        read_step(now_us, ok, raw);
+        return;
+    }
     const uint64_t dt_us = now_us - phase_start_us_;
     uint16_t raw = 0u;
     if (adc_->read_raw(raw)) {
@@ -144,6 +214,7 @@ core::health_report colour_driver::health() const noexcept {
 
 void colour_driver::safe() noexcept {
     tracing_ = false;
+    reading_ = false;
     led_ = colour_led::off;
 }
 

@@ -38,8 +38,11 @@ colour_settle colour_settle_of(const colour_phase_trace& tr) noexcept;
 
 // LDR colour sensor: the LDR (ADC) beside one WS2812 under the robot. The chain is shared with the setup LEDs, so
 // the driver never writes it: led() says what the sensor LED should show and the task that owns the chain writes it
-// right after step(); step() reads the LDR on every call.
-// Step 1a (7 Dec): trace mode only (off R off G off B off W), to measure how fast the LDR settles.
+// right after step(); step() reads the LDR on every call while it is busy.
+//  - trace (step 1a): off R off G off B off W, every reading kept, to measure how fast the LDR settles;
+//  - read: off, red, green, blue; each phase waits its settle (off: off_settle_us, an LDR falls slowly) after the
+//    LED switched, then averages for avg_us ->
+//    one colour_sample (raw_* = the means; colour unset: perception/tiles classifies it).
 class colour_driver {
 public:
     static constexpr uint8_t k_trace_phases = 8u;
@@ -48,6 +51,11 @@ public:
 
     void start_trace(uint64_t now_us, uint32_t phase_us) noexcept;
     bool tracing() const noexcept { return tracing_; }
+
+    void start_read(uint64_t now_us, uint32_t off_settle_us, uint32_t settle_us, uint32_t avg_us) noexcept;  // not while busy
+    bool busy() const noexcept { return tracing_ || reading_; }
+    // A finished read, once (status invalid: the ADC failed in a phase).
+    bool take_read(core::colour_sample& out) noexcept;
 
     void step(uint64_t now_us) noexcept;
 
@@ -62,6 +70,7 @@ public:
 
 private:
     void begin_phase(uint8_t index, uint64_t now_us) noexcept;
+    void read_step(uint64_t now_us, bool ok, uint16_t raw) noexcept;
 
     hal::AnalogIn* adc_{nullptr};
     bool tracing_{false};
@@ -73,6 +82,17 @@ private:
     bool done_ready_{false};
     uint16_t last_raw_{0u};
     bool has_last_{false};
+    bool reading_{false};
+    uint8_t read_phase_{0u};  // 0 off, 1 red, 2 green, 3 blue
+    uint32_t settle_us_{0u};
+    uint32_t off_settle_us_{0u};
+    uint32_t avg_us_{0u};
+    uint32_t read_sum_{0u};
+    uint16_t read_n_{0u};
+    bool read_bad_{false};
+    uint32_t read_seq_{0u};
+    core::colour_sample read_{};
+    bool read_ready_{false};
     core::health_state state_{core::health_state::health_failed};
     uint64_t last_ok_us_{0ull};
     uint32_t error_count_{0u};

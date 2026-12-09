@@ -82,7 +82,12 @@ void led_state_frame(uint64_t now_us, hal::rgb8* px) {
         case bench_phase::settle:
         case bench_phase::done: c = hal::rgb8{k_led_max, k_led_max, k_led_max}; break;
         case bench_phase::servo: c = hal::rgb8{k_led_max, 0, k_led_max}; break;
-        case bench_phase::calib: c = hal::rgb8{0, k_led_max, k_led_max}; break;  // cyan: calibration bench
+        case bench_phase::calib: {  // cyan: calibration bench; the colour modes show a surface / a result
+            const uint32_t v = s_calib_led.load();
+            c = (v == 0u) ? hal::rgb8{0, k_led_max, k_led_max}
+                          : hal::rgb8{static_cast<uint8_t>(v >> 16), static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v)};
+            break;
+        }
         case bench_phase::maze:
         case bench_phase::maze_turn:
         case bench_phase::maze_read:

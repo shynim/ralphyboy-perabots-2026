@@ -228,6 +228,24 @@ void maze_evidence::take_hit(float lx, float ly, float hx, float hy, float r_m) 
     }
     if (e == nullptr) return;
     if (e->pos_n >= k_edge_min_hits && std::fabs(centre - seg_pos(*e, line)) > k_seg_tol_m) return;  // not this wall
+    // The end of a perpendicular wall that meets this edge's line (hand-built mazes: up to 5 cm off its own line, and
+    // reaching past it): a hit on that wall's face is not this edge (robot 7 Dec: an open doorway made unknown by a
+    // wall end seen from 15 cm, then taken as a wall after a look).
+    if (e == &v_[row][kx]) {
+        for (int k = row; k <= row + 1; ++k) {
+            for (int c = kx - 1; c <= kx; ++c) {
+                if (c < 0 || c >= static_cast<int>(k_cols) || k > static_cast<int>(k_rows)) continue;
+                if (on_wall_face(h_[k][c], line_y(static_cast<uint8_t>(k)), hy)) return;
+            }
+        }
+    } else {
+        for (int k = col; k <= col + 1; ++k) {
+            for (int r = ky - 1; r <= ky; ++r) {
+                if (r < 0 || r >= static_cast<int>(k_rows) || k > static_cast<int>(k_cols)) continue;
+                if (on_wall_face(v_[r][k], line_x(static_cast<uint8_t>(k)), hx)) return;
+            }
+        }
+    }
     vote(*e, true, beam_weight(r_m), r_m <= k_near_m);
     if (e->pos_n < k_edge_max_hits) {
         e->pos_sum += centre;

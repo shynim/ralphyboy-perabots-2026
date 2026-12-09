@@ -118,8 +118,11 @@ inline constexpr float maze_lidar_max_m = 0.80f;
 // A beam passing through an edge says "open" only this close: a beam that rises over a 10 cm wall (scan plane 7.8 cm,
 // the LiDAR tips up slightly: forward walls vanished from ~0.75 m on 7 Dec) must not open a real wall.
 inline constexpr float maze_lidar_open_max_m = 0.60f;
-inline constexpr float colour_match_max_dist = 0.25f;
-inline constexpr uint8_t colour_agree_count_req = 2u;
+// Of the brightest signature (perception/tiles). 9 Dec: good reads lie 0-2 % from their surface (up to 6 % with a
+// late "off": the LDR still falling), the closest two surfaces (floor, blue) 10 % apart, an uncalibrated surface 11 %
+// from the nearest.
+inline constexpr float colour_match_max_dist = 0.07f;
+inline constexpr float colour_sep_low = 0.08f;  // calibration warns below this (two surfaces this close: retake)
 inline constexpr uint8_t colour_led_level = 255u;   // sensor LED brightness while reading (of 255)
 
 // ---------------------------------------------------------------------------

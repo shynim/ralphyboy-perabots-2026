@@ -56,6 +56,24 @@ perabot::control::primitive_config primitive_cfg() {
     return c;
 }
 
+}  // namespace
+
+// Task 2 drives faster, arcs through corners and ends turns within k_maze_yaw_tol_rad: a faster turn rate (the maze
+// evidence pauses while turning anyway; Trial 1's mapping needs <= 1 rad/s), corners up to k_maze_sharp_rad followed
+// as curves. Off = the Trial 1 limits.
+void use_maze_limits(bool on) noexcept {
+    perabot::control::primitive_config c = primitive_cfg();
+    if (on) {
+        c.max_angular_radps = k_maze_turn_radps;
+        c.max_lat_accel_mps2 = k_maze_lat_accel_mps2;
+        c.path_sharp_corner_rad = k_maze_sharp_rad;
+        c.yaw_tolerance_rad = k_maze_yaw_tol_rad;
+    }
+    s_prim.set_config(c);
+}
+
+namespace {
+
 constexpr const char* k_sonar_names[k_sonars] = {"F", "FL", "FR", "L", "R"};
 
 }  // namespace

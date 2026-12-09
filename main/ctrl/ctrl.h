@@ -21,6 +21,9 @@ void trail_add(const core::pose& p);
 // How far the robot can back up in a straight line along its own track (the rear has no sensor).
 float trail_back_m(const core::pose& p);
 
+// Task 2's motion limits (faster turns, corner arcs) on / Trial 1's (ctrl_task.cpp).
+void use_maze_limits(bool on) noexcept;
+
 class ctrl_loop {
 public:
     void init() noexcept;
@@ -65,11 +68,15 @@ private:
     void calib_start() noexcept;
     void calib_step(bool tapped1, bool tapped2, bool held) noexcept;
     void calib_mode(uint8_t mode) noexcept;
+    void calib_colour(bool tapped1) noexcept;
 
     // ---- task 2, Trial 2 (ctrl_trial2.cpp)
     void maze_start() noexcept;
     void maze_step(bool tapped1, bool tapped2, bool held) noexcept;
     void maze_end(const char* why) noexcept;
+    // The colour read of the dead end (c, r) under the sensor: call until true (decided, or gave up: unknown); the
+    // tile goes into km_ and s_maze_blue/green_cells. maze_col_on_ = false restarts it.
+    bool maze_colour_step(uint8_t c, uint8_t r) noexcept;
     void maze_take_lock() noexcept;
     void maze_decide() noexcept;              // at a cell centre: the explorer's next step (move / look / read / done)
     void maze_sync_model() noexcept;          // km_ edges from PERCEPT's view + the edges given up on
@@ -78,7 +85,7 @@ private:
     void maze_finish() noexcept;              // explored: the clues, NVS, then the route out
     void maze_drive_to(int c, int r) noexcept;
     void maze_run_ahead() noexcept;           // driving: pass cell centres, ask ahead, lengthen a straight run
-    void maze_arrive(int c, int r) noexcept;  // a cell centre reached (stopping there or passing through)
+    void maze_arrive(int c, int r, uint8_t h) noexcept;  // a cell centre reached (stopping there or passing through)
     void maze_move_done(bool ok) noexcept;    // from next_step
     void maze_sonar_fixes() noexcept;         // driving: pose corrections from the L / R / F sonars and known walls
     bool maze_sonar_fix(uint8_t id, float range_m, int max_cells, float& res_m) noexcept;
@@ -132,9 +139,18 @@ private:
     uint32_t holds_seen_ = 0u;
     uint64_t spinup_since_us_ = 0ull;  // task 1 confirmed, waiting for the LiDAR rpm
 
-    // Calibration bench (task 4): mode 0 = maze look, 1 = colour trace; the sonar report being collected.
+    // Calibration bench (task 4): mode 0 = maze look, 1 = colour trace, 2 = colour calibration, 3 = colour test;
+    // the sonar report being collected.
     static constexpr uint8_t k_calib_keep = 24u;
     uint8_t calib_mode_ = 0u;
+    // Colour calibration: the surface being taken (tile_ref order), its reads so far, the signatures.
+    static constexpr uint8_t k_calib_col_reads = 3u;
+    uint8_t calib_col_ref_ = 0u;
+    uint8_t calib_col_n_ = 0u;       // reads in so far (while calib_col_busy_)
+    bool calib_col_busy_ = false;
+    uint32_t calib_col_seq_ = 0u;
+    float calib_col_sum_[4]{};       // off, r, g, b
+    perception::colour_refs calib_refs_{};
     uint32_t maze_lock_seen_ = 0u;  // the last maze lock CTRL took from PERCEPT
 
     // Task 2 cell moves (ctrl_trial2.cpp). Cell (-1, entry row) = the entry marker, outside the maze.
@@ -169,7 +185,14 @@ private:
     int8_t maze_read_r_ = 0;
     float maze_read_in_m_ = 0.0f;     // how far it drove in (back out the same)
     uint64_t maze_dwell_us_ = 0ull;   // in the dead end since (0 = not dwelling)
-    uint64_t maze_here_us_ = 0ull;    // standing in an unread dead end (reached by a move) since: reading it
+    bool maze_col_on_ = false;        // a dead end's colour reads are running
+    bool maze_col_pending_ = false;   // drove into a dead end (read): its colour is still to be read
+    uint64_t maze_col_t0_us_ = 0ull;
+    uint32_t maze_col_seq_ = 0u;      // the last colour sample seen
+    uint8_t maze_col_n_ = 0u;         // reads taken
+    core::colour_class maze_col_last_ = core::colour_class::colour_unknown;
+    float maze_col_best_margin_ = 0.0f;
+    core::colour_class maze_col_best_ = core::colour_class::colour_unknown;
     uint16_t maze_looks_ = 0u;
     uint16_t maze_reads_ = 0u;
     uint32_t maze_ping_ms_[k_sonars]{};
@@ -178,11 +201,15 @@ private:
     uint16_t maze_fixes_ = 0u;
     // The leg being driven: point 0 = where it started, then cell centres (a straight run through several cells: the
     // next cell is added while driving if PLAN says go on straight there), the last may be the point out of the exit.
-    static constexpr uint8_t k_maze_run_max = maze_view::k_rows + 2u;
+    static constexpr uint8_t k_maze_run_max = 32u;
+    static constexpr uint8_t k_arc_points = 6u;   // a corner arc: 15 deg steps
+    static constexpr int8_t k_run_out = -1;       // maze_run_c_: the point out of the exit
+    static constexpr int8_t k_run_arc = -2;       // maze_run_c_: an arc point (not a cell)
     float maze_px_[k_maze_run_max]{};
     float maze_py_[k_maze_run_max]{};
-    int8_t maze_run_c_[k_maze_run_max]{};  // the cell of each point (-1: the point out of the exit)
+    int8_t maze_run_c_[k_maze_run_max]{};  // the cell of each point (or k_run_out / k_run_arc)
     int8_t maze_run_r_[k_maze_run_max]{};
+    uint8_t maze_run_h_[k_maze_run_max]{};  // heading4 the robot passes the point with
     uint8_t maze_run_n_ = 0u;               // points in the leg
     uint8_t maze_run_next_ = 1u;            // the first point not passed yet
     bool maze_pre_asked_ = false;           // PLAN asked about the leg's last cell (go on straight?)

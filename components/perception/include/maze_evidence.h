@@ -95,6 +95,12 @@ private:
     static float seg_pos(const counts& e, float line) noexcept {
         return (e.pos_n >= k_edge_min_hits) ? e.pos_sum / static_cast<float>(e.pos_n) : line;
     }
+    // A measured wall segment whose face (its centreline +- half the thickness, + 3 cm: hits on a wall end near the
+    // LiDAR blind zone land ~3 cm off it) the coordinate v lies on.
+    static bool on_wall_face(const counts& e, float line, float v) noexcept {
+        return e.pos_n >= k_edge_min_hits && e.wall > e.open &&
+               std::fabs(v - seg_pos(e, line)) <= 0.5f * config::geometry::maze_wall_thick_m + 0.03f;
+    }
     // The grid of one direction from its measured segments (vertical = v_, else h_).
     grid_fit fit_grid(bool vertical) const noexcept;
     void refit() noexcept;

@@ -90,7 +90,21 @@ void telem_task(void*) {
     uint64_t led_ev_start_us = 0ull;
     uint8_t led_step_printed = 0xFFu;
     uint32_t clues_saved = s_clues_save_req.load();
-    bool nvs_ready = false;
+    uint32_t colour_saved = s_colour_save_req.load();
+    bool nvs_ready = s_nvs.init("perabot");
+    {  // the colour calibration from the last time (venue light: recalibrate there)
+        perception::colour_refs refs{};
+        bool found = false;
+        const bool ok = nvs_ready && s_nvs.load_blob("colour_refs", &refs, sizeof(refs), found) && found;
+        bool valid = false;
+        if (ok && refs.magic == perception::k_colour_refs_magic) {
+            const uint32_t crc = refs.crc32;
+            refs.crc32 = 0u;
+            valid = core::crc32(reinterpret_cast<const uint8_t*>(&refs), sizeof(refs)) == crc;
+        }
+        if (valid) s_colour_refs_mbox.write(refs);
+        std::printf("colour calibration: %s\n", valid ? "loaded from NVS" : (found ? "NVS blob invalid" : "none"));
+    }
 
     for (;;) {
         (void)xTaskDelayUntil(&wake, ticks_at_least_one(static_cast<uint32_t>(timing::telem_frame_period_us / 1000ull)));
@@ -163,6 +177,20 @@ void telem_task(void*) {
             char line[48];
             std::snprintf(line, sizeof(line), "clues: %s NVS", ok ? "saved to" : "FAILED to save to");
             (void)s_ch_telem.push_text(now_us, line);
+        }
+        if (s_colour_save_req.load() != colour_saved) {
+            colour_saved = s_colour_save_req.load();
+            perception::colour_refs refs{};
+            bool ok = s_colour_refs_mbox.read(refs);
+            if (ok) {
+                refs.magic = perception::k_colour_refs_magic;
+                refs.version = 1u;
+                refs.crc32 = 0u;
+                refs.crc32 = core::crc32(reinterpret_cast<const uint8_t*>(&refs), sizeof(refs));
+                ok = (nvs_ready || (nvs_ready = s_nvs.init("perabot"))) &&
+                     s_nvs.save_blob("colour_refs", &refs, sizeof(refs));
+            }
+            (void)s_ch_telem.push_text(now_us, ok ? "colour: calibration saved to NVS" : "colour: NVS save FAILED");
         }
         // An uploaded image confirms itself once it has shown it can take the next upload (and ran 10 s).
         if (!confirmed && s_ota.running() && s_link.has_ip() && now_us >= 10000000ull) {

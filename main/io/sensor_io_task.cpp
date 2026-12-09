@@ -117,6 +117,8 @@ void sensor_io_task(void*) {
     (void)s_colour.init(ldr_ok ? &s_ldr : nullptr);
     std::printf("colour LDR on GPIO %d: %s\n", pins::colour_ldr_adc_gpio, ldr_ok ? "ok" : "ADC init FAILED");
     uint32_t trace_req_seen = s_colour_trace_req.load();
+    uint32_t read_req_seen = s_colour_read_req.load();
+    bool read_pending = false;
     uint32_t led_written[pins::rgb_chain_count]{};
     bool led_any = false;
 
@@ -234,7 +236,7 @@ void sensor_io_task(void*) {
 
         s_expander.step(now_us);
 
-        // Colour sensor: a trace on request (CTRL, task 4), the LDR read on every pass while it runs.
+        // Colour sensor: a trace on request (CTRL, task 4), the LDR read on every pass while it is busy.
         const uint32_t trace_req = s_colour_trace_req.load();
         if (trace_req != trace_req_seen) {
             trace_req_seen = trace_req;
@@ -243,14 +245,28 @@ void sensor_io_task(void*) {
                 (void)s_ch_io.push_text(now_us, "colour trace: off R off G off B off W");
             }
         }
+        // A read on request (CTRL: calibration, a dead end); one asked while a trace runs starts after it.
+        const uint32_t read_req = s_colour_read_req.load();
+        if (read_req != read_req_seen) {
+            read_req_seen = read_req;
+            read_pending = true;
+        }
+        if (read_pending && !s_colour.busy()) {
+            read_pending = false;
+            s_colour.start_read(now_us, timing::colour_off_settle_us, timing::colour_settle_us, timing::colour_avg_us);
+        }
         s_colour.step(now_us);
         if (s_colour.take_phase(s_trace)) report_trace_phase(now_us, s_trace);
+        {
+            core::colour_sample cs{};
+            if (s_colour.take_read(cs)) s_colour_mbox.write(cs);
+        }
 
         // LED chain: TELEM's frame, the sensor LED from the colour driver while it is reading.
         if (leds_ok) {
             uint32_t want[pins::rgb_chain_count];
             for (size_t i = 0u; i < pins::rgb_chain_count; ++i) want[i] = s_led_px[i].load();
-            if (s_colour.led_state() != drivers::colour_led::off || s_colour.tracing()) {
+            if (s_colour.busy()) {
                 want[pins::rgb_idx_colour_sensor] = pack(s_colour.led());
             }
             bool changed = !led_any;

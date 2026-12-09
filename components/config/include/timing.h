@@ -86,6 +86,12 @@ inline constexpr uint64_t stale_sonar_us = 400000ull;  // > one 300 ms sonar cyc
 inline constexpr uint64_t stale_line_us = 10000ull;
 inline constexpr uint64_t stale_colour_us = 1000000ull;
 inline constexpr uint32_t colour_trace_phase_us = 500000u;  // step 1a settle trace: each LED phase this long
+// A colour read (off, R, G, B): each phase waits its settle, then averages. Trace 9 Dec: the LDR rises to 98 % in
+// 30-90 ms when the LED lights, but falls slowly (98 % at ~240 ms, still drifting at 500 ms): the off phase (after
+// the last read's blue) waits longer. 340 + 3 x 130 = 0.73 s.
+inline constexpr uint32_t colour_settle_us = 90000u;
+inline constexpr uint32_t colour_off_settle_us = 300000u;
+inline constexpr uint32_t colour_avg_us = 40000u;
 inline constexpr uint64_t stale_lidar_sector_us = 150000ull;
 inline constexpr uint64_t stale_obstacle_summary_us = 200000ull;
 inline constexpr uint64_t stale_pose_us = 20000ull;

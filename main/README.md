@@ -62,6 +62,14 @@ turn on.
   Straight runs (no stop per cell): 10 cm before the leg's last centre CTRL asks PLAN about that cell; "straight on"
   (a move or the exit route in the same direction, or out of the exit) adds the next cell to the path being followed
   (`update_path`, the timeout restarts). Cells passed print their `cell ...` line as the robot passes the centre.
+  A 90 deg turn answer = a corner arc (radius 9 cm, tangent to both centrelines; the corner cell is booked where
+  the arc starts) instead of stop + turn + go. Task 2 limits (`use_maze_limits`, off again at the end / halt):
+  0.25 m/s, turns 1.5 rad/s (arcs ~0.13 m/s; 2 rad/s entered at 0.24 and swung, run 20261207_202019), corners
+  followed up to 100 deg, 0.5 m/s^2 sideways, a turn ends within 1.5 deg (0.5 made it creep back and forth).
+  Host sim of the arc (ideal motors): <= 13 mm off the line, axle >= 115 mm from the inner post (body <= 94 mm).
+  Evidence: LiDAR hits on the face or end of a measured perpendicular wall (+- 3 cm) are not wall votes for an edge
+  meeting it (near the blind zone, wall-end hits land ~3 cm off and flipped an open doorway to unknown: a needless
+  look, then a forced wall, and dead end (2,4) was missed in 202019; replays of 3 runs now 0 such flips).
   Host: `host_test/test_maze_explore.cpp [n] [n|w|o]` (narrow / 360 deg sight / whole maze known = the lower bound):
   1000 mazes 50.7 / 49.5 / 46.6 cells driven incl. the drive out (greedy nearest-first was 63.9 / 59.5).
 - **Pose fixes while driving straight:** every new L / R / F echo is compared with the distance to the known wall it
@@ -75,7 +83,19 @@ turn on.
 **Task 4 = calibration bench** (`ctrl/ctrl_calib.cpp`, LED cyan): button 2 tap = next mode, button 1 tap = go, hold
 button 2 = end. Mode 0 *maze look* (Trial 2 step 2): LiDAR + sonars on, robot still, every LiDAR point up to 3 m on the
 dashboard, button 1 = 3 s report (`son ...` each sonar vs the corridor placement, `lid ...` LiDAR ahead / left / behind /
-right). Mode 1 *colour trace* (step 1a, parked): LED index 2 off R off G off B off W, `col ...` / `cr ...` lines.
+right). Mode 1 *colour trace* (step 1a): LED index 2 off R off G off B off W, `col ...` / `cr ...` lines.
+Mode 2 *colour calibration* (index 0 = the surface to take: white floor, blue, green, red marker): tap 1 = 3 reads
+(keep still), `cal ...` lines, saved to NVS at once (TELEM; loaded at boot), then the next surface; with all 4
+`sep FB 10 FG ...` every pair in % + `colour sep ok` / `LOW` (< 8). Mode 3 *colour test*: reads one after another,
+index 0 = result (white floor, blue, green, red, magenta unknown), `T <tile> <d floor> <d blue> <d green> <d red>
+m<margin> off/r/g/b` (distances in % of the brightest signature).
+A read (`drivers/colour`, SENSOR_IO, 0.73 s): off (`colour_off_settle_us` 300 ms: the LDR falls slowly), R, G, B
+(`colour_settle_us` 90 ms; trace 9 Dec: rises to 98 % in 30-90 ms, falls in ~240 ms), each then `colour_avg_us` averaged;
+`perception/tiles` = nearest signature (LED response lit - off, 0.95-1.05x scale), unknown beyond 7 %. Most of the
+response is LED light reaching the LDR directly (~2500 counts on any surface), so surfaces are only 10-28 % apart (9 Dec
+home calibration; reads repeat within ~1 %). In the maze a dead end is read until one read is clear (margin >= 8 %) or
+two agree (margin >= 4 %; 3 reads, 4 s at most): `t c,r#n ...`, then
+`read c,r: blue|green|red|none|unknown`; blue / green go into the clues and record 48 (tile 1 / 2).
 SENSOR_IO owns the LED chain (TELEM picks LEDs 0/1 in `s_led_px`).
 
 **Setup.** At power-on nothing runs. On button 2 (B7), a tap picks the task (1 → 2 → 3; LED index 0 blinks red / green / blue) and a 1 s hold confirms it. For task 1, the LiDAR spins up and the run starts once its rpm is in band.
@@ -98,3 +118,25 @@ SENSOR_IO owns the LED chain (TELEM picks LEDs 0/1 in `s_led_px`).
 
 
 **Trial 1 frame:** origin at the START square's outer corner. x runs across the field (the door is in the x = 1.22 wall); y runs along it (2.44 m).
+
+## Trial 1 status notes (moved from CLAUDE.md 9 Dec)
+- Power-on: nothing runs (LiDAR motor off via `set_motor_enabled(false)`, sonars silent, LEDs off). Button 2 tap (< 0.6 s) cycles task 1 -> 2 -> 3, LED index 0 blinks red / green / blue; hold 1 s = confirm (double white blink, 3 red = refused). Task 1: LiDAR on, the run starts when rpm is in band (>= 1.5 s, gives up after 10 s); tasks 2/3 only confirm (not written). Done / halted -> LiDAR + sonars off. During a run index 0 shows the phase colour. Button 1: short = LED self-test, held 3 s while idle = boot the other OTA slot. **Works on the robot (6 Dec, f1286dc). Next: button 1 + LED index 1 (user will specify).**
+- **Trial 1 v2 (6 Dec, best so far; start fix works on the robot, margin / explore / probe changes not yet run):** robot placed centred in START facing +y.
+  2 s rest -> exit arc (6 cm, 60 deg right arc r 0.30, 4 cm; no spin inside START: walls are in the LiDAR blind zone)
+  -> fix spin collecting LiDAR points (guess frame) -> PLAN `fit_start_walls` on the left + bottom walls' face-on
+  stretches (plausible x 0.15-0.6, y 0.2-0.8; 2 tries, else go on from the guess) -> estimator reset, map epoch++,
+  new empty map (spin points = wall fix only) -> plan -> drive -> door, as before. F echo < 8 cm, FL/FR < 6 cm (`k_probe_m_by`) = probe: stop
+  + scan +-50 deg (a placed sonar point is an obstacle at once; no-go marks go where the sonar heard the echo; a
+  guard stop during a probe sweep marks the echo too). No cube completion: map copy + no-go stamps -> inflate 7 cm (2.5 cm cells: 7 = 6 cm, 8 = 9 cm; 5 cm < half width) -> A* (unknown +5 % only: explore) -> `smooth_path`.
+  Dashboard (fw-sync): red mapped points, grey far points, cyan placed sonar, yellow no-cross outline, path.
+- Never stop: failures -> phase recover (stand, `plan_escape`, legs, replan); probe stops leave a no-go disc; a failed plan retries at once with turn room 95 then 90 mm (margin stays 7 cm); path > 45 deg off the nose -> aim phase; 2 failed plans -> scan +-45 deg, 3+ -> 360. Only ABORT, dir fault or no LiDAR points halt. Speeds: path 0.12 m/s, turns 0.6 rad/s, front sonars slow it below 0.35 m (rate limited, no stutter).
+- Phases (telemetry numbers): waiting 0 rest 1 localise 2 locating 3 map 4 exit 5 look 6 spin 7 plan 8 drive 9 door 10 settle 11 done 12 halted 13 recover 14 aim 15 scan 16 servo 17. Button 2 selects tasks 1-3 only; the arm servo setup (MG90S on 5 V, `ctrl/ctrl_servo.cpp`, was task 4) is kept in the code but not reachable (`k_task_count` 3); lift up blocks the LiDAR, so rest at neutral; positions measured 7 Dec: `tuning.h` `servo_*_us`; no arm driver yet. Sensor calibrations A/B were removed from the firmware 7 Dec (in git up to 4f5e46c; `tools/*_trust.py` kept).
+- Last v2 floor run 20261207_140213: goal reached (end 2.6 mm), 113 s, 7 replans, 1 recovery. Task 1 TODO: faster A* (replans
+  up to 0.77 s), less sonar slow-down (0.052 m/s mean), faster start spin, longer LiDAR range, sturdier sonar driving.
+- Last v1 floor run 20261206_100150: goal reached (end -0.3, -1.2 mm), 7 replans, 1 recovery.
+- Internal RAM is tight in the debug build: from the LED build (6 Dec 14:19) CTRL, created last, silently failed to
+  start (no CTRL loop stats in the logs = this). Now CTRL is created second, every create is checked (TELEM text
+  "boot: tasks ok, iram N free" ~3 s after boot; a missing task = fast red blink on index 0), PERCEPT + PLAN stacks
+  are in PSRAM (`xTaskCreatePinnedToCoreWithCaps`). Fix confirmed on the robot 6 Dec (f1286dc).
+- Memory: map buffers in PSRAM (heap_caps_malloc in app_main); debug build DIRAM ~19.6 KB free, normal ~71 KB. A* came_from is int16.
+- Arena walls: black, 10 cm high (user, 7 Dec; LiDAR plane 7.8 cm, seen face-on only like the cubes). OPEN: sonar beam model / far-echo phantoms next to walls; endless recover if the goal is unreachable (by design); the start look-around is still a 360.

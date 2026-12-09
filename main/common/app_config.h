@@ -169,15 +169,30 @@ inline constexpr size_t k_max_trusted = 16u;              // completed cubes kep
 inline constexpr uint16_t k_escape_points = 400u;
 
 // ---- Task 2 (Trial 2) cell moves, step 4.
-inline constexpr float k_maze_mps = 0.12f;
+inline constexpr float k_maze_mps = 0.25f;           // straight (7 Dec: 0.12 ran +-13 mm off the centreline)
+inline constexpr float k_maze_turn_radps = 1.5f;     // turns on the spot, and the curve limit (use_maze_limits):
+                                                     // arcs ~0.13 m/s (2.0 entered at 0.24 and swung, 7 Dec)
+inline constexpr float k_maze_lat_accel_mps2 = 0.5f;  // v^2 / r in the corner arcs
+// A turn is done within 1.5 deg (Trial 1's 0.5 deg made the robot creep back and forth at the end of maze turns, 7 Dec;
+// the path follower holds the corridor line anyway).
+inline constexpr float k_maze_yaw_tol_rad = 0.026f;
+inline constexpr float k_maze_sharp_rad = 1.75f;     // ~100 deg: a corner arc (72 deg over +-5 cm) is followed, not stopped on
+// Corner arcs: radius 9 cm, tangent to both centrelines; the robot (<= 94 mm from the axle) keeps >= 2.5 cm from the
+// outer walls (as on the straight) and ~3 cm from the inner corner post.
+inline constexpr float k_maze_arc_r_m = 0.09f;
 inline constexpr uint16_t k_maze_max_cells = 90u;             // a stuck explorer stops after this many cells
 inline constexpr uint64_t k_maze_look_us = 2000000ull;        // facing an unknown edge: then it is taken as a wall
-inline constexpr uint64_t k_maze_dwell_us = 600000ull;        // in a dead end: the colour read
+// In a dead end: colour reads (~0.73 s each) until one is clear (margin >= k_tile_clear_margin) or two agree, at most
+// k_tile_max_reads, or k_maze_colour_max_us.
+inline constexpr uint8_t k_tile_max_reads = 3u;
+inline constexpr float k_tile_clear_margin = 0.08f;  // 9 Dec: one read gives 10-21 % on the papers
+inline constexpr float k_tile_agree_margin = 0.04f;  // two agreeing reads count only this far from the next best
+inline constexpr uint64_t k_maze_colour_max_us = 4000000ull;
 inline constexpr uint64_t k_maze_settle_us = 1500000ull;      // after the lock, before the first move (votes)
-inline constexpr float k_maze_exit_out_m = 0.30f;
+inline constexpr float k_maze_exit_out_m = 0.30f;             // past the exit cell's centre, out of the maze
 // Straight runs: this far before the leg's last cell centre CTRL asks PLAN about that cell; "straight on" = the next
 // cell is added to the leg (no stop). The answer takes ~20-60 ms; the follower slows only in the last few cm.
-inline constexpr float k_maze_ask_ahead_m = 0.10f;             // past the exit cell's centre, out of the maze
+inline constexpr float k_maze_ask_ahead_m = 0.18f;  // + the arc radius before a corner (the ask must come before it)
 // Sonar pose fixes against known walls (L / R = centring, F = the front-wall reset): an echo within k_maze_fix_gate_m
 // of the distance the wall's measured line gives moves the pose by k_maze_fix_gain of the difference, at most
 // k_maze_fix_max_m per ping (pose_estimator clamps a step to 5 mm and would re-apply a clamped one).

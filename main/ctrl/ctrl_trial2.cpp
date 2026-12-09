@@ -51,16 +51,20 @@ void ctrl_loop::maze_start() noexcept {
     maze_finishing_ = false;
     maze_asked_ = false;
     maze_ask_new_run_ = true;
-    maze_here_us_ = 0ull;
+    maze_col_on_ = false;
+    maze_col_pending_ = false;
     maze_dwell_us_ = 0ull;
     maze_looks_ = 0u;
     maze_reads_ = 0u;
     s_maze_path_cells.store(0u);
     s_maze_read_cells.store(0u);
+    s_maze_blue_cells.store(0u);
+    s_maze_green_cells.store(0u);
     mv_ = maze_view{};
     const maze_view* old_view = nullptr;  // a view left from an earlier task 2 run is void
     (void)s_maze_views.acquire_read(old_view);
     maze_view_floor_ = (old_view != nullptr) ? old_view->seq : 0u;
+    use_maze_limits(true);
     s_lidar_on.store(true);
     s_sonar_on.store(true);
     s_maze_lock_req.fetch_add(1u);
@@ -71,6 +75,7 @@ void ctrl_loop::maze_start() noexcept {
 
 void ctrl_loop::maze_end(const char* why) noexcept {
     s_maze_on.store(false);
+    use_maze_limits(false);
     s_lidar_on.store(false);
     s_sonar_on.store(false);
     motors_on(false);
@@ -107,7 +112,7 @@ void ctrl_loop::maze_step(bool tapped1, bool tapped2, bool held) noexcept {
             maze_go_ = true;
             maze_look_idx_ = -1;
             maze_asked_ = false;
-            maze_here_us_ = 0ull;
+            maze_col_on_ = false;  // a read cut by the stop starts again
             if (maze_cells_ == 0u) maze_t0_us_ = now_us;
             motors_on(true);
             (void)s_ch_ctrl.push_text(now_us, "maze: go");
@@ -119,7 +124,11 @@ void ctrl_loop::maze_step(bool tapped1, bool tapped2, bool held) noexcept {
     if (ph_ == bench_phase::maze_drive && maze_go_) maze_run_ahead();
     if (ph_ != bench_phase::maze || !maze_go_) return;
     if (maze_dwell_us_ != 0ull) {  // in a dead end: the read, then straight back to the cell it came from
-        if (now_us - maze_dwell_us_ < k_maze_dwell_us) return;
+        if (maze_col_pending_ &&
+            !maze_colour_step(static_cast<uint8_t>(maze_read_c_), static_cast<uint8_t>(maze_read_r_))) {
+            return;
+        }
+        maze_col_pending_ = false;
         maze_dwell_us_ = 0ull;
         float x0 = maze_px_[0], y0 = maze_py_[0];
         (void)mv_.centre(maze_c_, maze_r_, x0, y0);
@@ -213,17 +222,9 @@ void ctrl_loop::maze_decide() noexcept {
                           (maze_c_ == geometry::maze_exit_col && maze_r_ == geometry::maze_exit_row);
         const uint64_t bit = 1ull << planning::maze_model::index(c, r);
         if (!door && km_.dead_end(c, r) && (s_maze_read_cells.load() & bit) == 0u) {
-            if (maze_here_us_ == 0ull) {
-                maze_here_us_ = now_us;
-                return;
-            }
-            if (now_us - maze_here_us_ < k_maze_dwell_us) return;  // the colour read
-            maze_here_us_ = 0ull;
+            if (!maze_colour_step(c, r)) return;  // the colour read (it prints the tile)
             s_maze_read_cells.fetch_or(bit);
             ++maze_reads_;
-            char line[48];
-            std::snprintf(line, sizeof(line), "read %d,%d here: colour -", maze_c_, maze_r_);
-            (void)s_ch_ctrl.push_text(now_us, line);
         }
     }
     // The explorer runs on PLAN (tens of ms on the ESP32: too long for a CTRL tick). Ask, stand until it answers.
@@ -316,7 +317,7 @@ void ctrl_loop::maze_turn_to(uint8_t h) noexcept {
     maze_nh_ = h;
     maze_turn_only_ = true;
     fresh_wheels();
-    s_prim.start_turn_to(t_.pose, axis_rad(h), k_turn_radps, t_.now_us, k_move_timeout_us);
+    s_prim.start_turn_to(t_.pose, axis_rad(h), k_maze_turn_radps, t_.now_us, k_move_timeout_us);
     enter(bench_phase::maze_turn, t_.now_us);
 }
 
@@ -332,7 +333,7 @@ void ctrl_loop::maze_go_dir(uint8_t h) noexcept {
         maze_nc_ = static_cast<int8_t>(nc);
         maze_nr_ = static_cast<int8_t>(nr);
         fresh_wheels();
-        s_prim.start_turn_to(t_.pose, target, k_turn_radps, now_us, k_move_timeout_us);
+        s_prim.start_turn_to(t_.pose, target, k_maze_turn_radps, now_us, k_move_timeout_us);
         enter(bench_phase::maze_turn, now_us);
     } else {
         maze_drive_to(nc, nr);
@@ -354,7 +355,7 @@ void ctrl_loop::maze_finish() noexcept {
         uint64_t mask = 0u;
         for (uint8_t i = 0u; i < p.n; ++i) mask |= 1ull << planning::maze_model::index(p.c[i], p.r[i]);
         s_maze_path_cells.store(mask);
-        uint8_t blue = 0u, green = 0u;  // colour reads not written yet (no papers): 0
+        uint8_t blue = 0u, green = 0u;
         for (uint8_t r = 0u; r < planning::maze_model::k_rows; ++r) {
             for (uint8_t c = 0u; c < planning::maze_model::k_cols; ++c) {
                 if (km_.tile(c, r) == core::colour_class::colour_blue) ++blue;
@@ -397,8 +398,9 @@ void ctrl_loop::maze_drive_to(int c, int r) noexcept {
         (void)s_ch_ctrl.push_text(now_us, "maze: no centre for the next cell");
         return;
     }
-    maze_run_c_[1] = static_cast<int8_t>(maze_leaving_ ? -1 : c);
+    maze_run_c_[1] = static_cast<int8_t>(maze_leaving_ ? k_run_out : c);
     maze_run_r_[1] = static_cast<int8_t>(r);
+    maze_run_h_[1] = maze_nh_;
     maze_run_n_ = 2u;
     maze_run_next_ = 1u;
     maze_pre_asked_ = false;
@@ -412,21 +414,37 @@ void ctrl_loop::maze_drive_to(int c, int r) noexcept {
 }
 
 // Driving a leg: book every cell centre passed on the way (not the last: maze_move_done does that one), and near
-// the last one ask PLAN what it would do there. "Straight on" (move in the same direction, or the route out in the
-// same direction, or out through the exit) = that cell's neighbour is added to the leg: no stop, no slowing.
+// the last one ask PLAN what it would do there. Straight on (a move, or the route out, in the same direction; or out
+// through the exit) = the next cell is added to the leg; a 90 deg turn = a corner arc (radius k_maze_arc_r_m, tangent
+// to both centrelines: the robot never stops in that cell) then the next cell. Anything else: stop there and decide.
 void ctrl_loop::maze_run_ahead() noexcept {
     const uint64_t now_us = t_.now_us;
-    const float a = axis_rad(maze_nh_);
-    const float ux = std::cos(a), uy = std::sin(a);
-    while (maze_run_next_ + 1u < maze_run_n_) {  // intermediate centres passed
+    while (maze_run_next_ + 1u < maze_run_n_) {  // points passed (each along its own heading)
         const uint8_t k = maze_run_next_;
-        if ((t_.pose.x_m - maze_px_[k]) * ux + (t_.pose.y_m - maze_py_[k]) * uy < 0.0f) break;
-        maze_arrive(maze_run_c_[k], maze_run_r_[k]);
+        const float a = axis_rad(maze_run_h_[k]);
+        if ((t_.pose.x_m - maze_px_[k]) * std::cos(a) + (t_.pose.y_m - maze_py_[k]) * std::sin(a) < 0.0f) break;
+        if (maze_run_c_[k] >= 0) maze_arrive(maze_run_c_[k], maze_run_r_[k], maze_run_h_[k]);
         ++maze_run_next_;
     }
     const uint8_t last = static_cast<uint8_t>(maze_run_n_ - 1u);
-    if (maze_leaving_ || maze_run_c_[last] < 0 || maze_run_n_ >= k_maze_run_max) return;
-    const float to_end = (maze_px_[last] - t_.pose.x_m) * ux + (maze_py_[last] - t_.pose.y_m) * uy;
+    if (maze_leaving_ || maze_run_c_[last] < 0) return;
+    if (maze_run_n_ + k_arc_points + 2u > k_maze_run_max) {  // room for a corner: drop the points passed
+        const uint8_t drop = static_cast<uint8_t>(maze_run_next_ - 1u);
+        if (drop == 0u) return;
+        for (uint8_t i = drop; i < maze_run_n_; ++i) {
+            maze_px_[i - drop] = maze_px_[i];
+            maze_py_[i - drop] = maze_py_[i];
+            maze_run_c_[i - drop] = maze_run_c_[i];
+            maze_run_r_[i - drop] = maze_run_r_[i];
+            maze_run_h_[i - drop] = maze_run_h_[i];
+        }
+        maze_run_n_ = static_cast<uint8_t>(maze_run_n_ - drop);
+        maze_run_next_ = static_cast<uint8_t>(maze_run_next_ - drop);
+        return;  // the next tick goes on (the path is handed over with the next change)
+    }
+    const uint8_t lh = maze_run_h_[last];
+    const float la = axis_rad(lh);
+    const float to_end = (maze_px_[last] - t_.pose.x_m) * std::cos(la) + (maze_py_[last] - t_.pose.y_m) * std::sin(la);
     if (!maze_pre_asked_) {
         if (to_end > k_maze_ask_ahead_m) return;
         maze_sync_model();
@@ -436,7 +454,7 @@ void ctrl_loop::maze_run_ahead() noexcept {
         q.model.set_visited(static_cast<uint8_t>(maze_run_c_[last]), static_cast<uint8_t>(maze_run_r_[last]));
         q.c = static_cast<uint8_t>(maze_run_c_[last]);
         q.r = static_cast<uint8_t>(maze_run_r_[last]);
-        q.h = static_cast<planning::heading4>(maze_nh_);
+        q.h = static_cast<planning::heading4>(lh);
         q.new_run = maze_ask_new_run_;
         s_maze_asks.publish();
         maze_ask_new_run_ = false;
@@ -449,51 +467,76 @@ void ctrl_loop::maze_run_ahead() noexcept {
     (void)s_maze_answers.acquire_read(ans);
     if (ans == nullptr || ans->seq != maze_pre_seq_) return;
     maze_pre_seq_ = 0u;
-    if (to_end < 0.01f) return;  // too late to go on smoothly: stop there, decide there
     const planning::explore_step& st = ans->step;
     const int lc = maze_run_c_[last], lr = maze_run_r_[last];
     const bool at_exit = lc == geometry::maze_exit_col && lr == geometry::maze_exit_row;
     const bool done = st.action == planning::explore_action::done;
-    bool go_on = false;
+    uint8_t dir = 0xFFu;
     bool out = false;
     if (st.action == planning::explore_action::move || (done && st.exit_route)) {
-        go_on = static_cast<uint8_t>(st.dir) == maze_nh_;
-    } else if (done && at_exit && maze_nh_ == 0u) {
-        go_on = true;
+        dir = static_cast<uint8_t>(st.dir);
+    } else if (done && at_exit && lh == 0u) {
+        dir = 0u;
         out = true;
     }
-    if (!go_on) return;
+    if (dir > 3u) return;
+    const bool straight = dir == lh;
+    const bool corner = dir == static_cast<uint8_t>((lh + 1u) & 3u) || dir == static_cast<uint8_t>((lh + 3u) & 3u);
+    // Too late to go on smoothly (straight: under 1 cm; a corner needs its arc start ahead): stop there instead.
+    if (!(straight || corner) || to_end < (straight ? 0.01f : k_maze_arc_r_m + 0.01f)) return;
     if (done && !maze_finishing_) maze_finish();  // the clues, once (it keeps driving)
     float nx = 0.0f, ny = 0.0f;
-    int nc = 0, nr = 0;
+    int nc = k_run_out, nr = 0;
     if (out) {
         nx = maze_px_[last] + k_maze_exit_out_m;
         ny = maze_py_[last];
-        nc = -1;
         maze_leaving_ = true;
     } else {
-        step_cell(lc, lr, maze_nh_, nc, nr);
+        step_cell(lc, lr, dir, nc, nr);
         if (!mv_.centre(nc, nr, nx, ny)) return;
+    }
+    if (corner) {
+        // The corner cell is booked where the arc starts; the arc points are not cells.
+        const float ix = std::cos(la), iy = std::sin(la);
+        const float oa = axis_rad(dir);
+        const float ox = std::cos(oa), oy = std::sin(oa);
+        const float cx = maze_px_[last], cy = maze_py_[last];
+        const float r_m = k_maze_arc_r_m;
+        maze_px_[last] = cx - r_m * ix;
+        maze_py_[last] = cy - r_m * iy;
+        const float acx = maze_px_[last] + r_m * ox, acy = maze_py_[last] + r_m * oy;  // the arc's centre
+        for (uint8_t k = 1u; k <= k_arc_points; ++k) {
+            const float t = 0.5f * core::k_pi * static_cast<float>(k) / static_cast<float>(k_arc_points);
+            maze_px_[maze_run_n_] = acx - r_m * ox * std::cos(t) + r_m * ix * std::sin(t);
+            maze_py_[maze_run_n_] = acy - r_m * oy * std::cos(t) + r_m * iy * std::sin(t);
+            maze_run_c_[maze_run_n_] = k_run_arc;
+            maze_run_r_[maze_run_n_] = 0;
+            maze_run_h_[maze_run_n_] = (k * 2u < k_arc_points) ? lh : dir;  // pass test: first half along the way in
+            ++maze_run_n_;
+        }
     }
     maze_px_[maze_run_n_] = nx;
     maze_py_[maze_run_n_] = ny;
     maze_run_c_[maze_run_n_] = static_cast<int8_t>(nc);
     maze_run_r_[maze_run_n_] = static_cast<int8_t>(nr);
+    maze_run_h_[maze_run_n_] = dir;
     ++maze_run_n_;
     if (!out) {
         maze_nc_ = static_cast<int8_t>(nc);
         maze_nr_ = static_cast<int8_t>(nr);
     }
+    maze_nh_ = dir;
     maze_pre_asked_ = false;
     s_prim.update_path(maze_px_, maze_py_, maze_run_n_);
     s_prim.restart_timeout(now_us);
 }
 
-// A cell centre reached: book it (position, visited, the log line), the leg's sonar counts start again.
-void ctrl_loop::maze_arrive(int c, int r) noexcept {
+// A cell centre reached (or a corner cell's arc start): book it (position, heading, visited, the log line), the
+// sonar counts start again.
+void ctrl_loop::maze_arrive(int c, int r, uint8_t h) noexcept {
     maze_c_ = static_cast<int8_t>(c);
     maze_r_ = static_cast<int8_t>(r);
-    maze_h_ = maze_nh_;
+    maze_h_ = h;
     ++maze_cells_;
     km_.set_visited(static_cast<uint8_t>(c), static_cast<uint8_t>(r));
     char line[48];
@@ -532,7 +575,9 @@ void ctrl_loop::maze_move_done(bool ok) noexcept {
                                                                       static_cast<uint8_t>(maze_read_r_)));
         ++maze_reads_;
         maze_dwell_us_ = now_us;
-        std::snprintf(line, sizeof(line), "read %d,%d: colour - (fwd %+d n%u)", maze_read_c_, maze_read_r_,
+        maze_col_on_ = false;
+        maze_col_pending_ = true;
+        std::snprintf(line, sizeof(line), "in %d,%d: reading (fwd %+d n%u)", maze_read_c_, maze_read_r_,
                       maze_fwd_mm_, maze_fixes_);
         (void)s_ch_ctrl.push_text(now_us, line);
         enter(bench_phase::maze, now_us);
@@ -549,7 +594,8 @@ void ctrl_loop::maze_move_done(bool ok) noexcept {
     }
     if (maze_leaving_) {
         while (maze_run_next_ + 1u < maze_run_n_) {  // the exit cell, if it was passed without a stop
-            maze_arrive(maze_run_c_[maze_run_next_], maze_run_r_[maze_run_next_]);
+            const uint8_t k = maze_run_next_;
+            if (maze_run_c_[k] >= 0) maze_arrive(maze_run_c_[k], maze_run_r_[k], maze_run_h_[k]);
             ++maze_run_next_;
         }
         maze_leaving_ = false;
@@ -561,7 +607,7 @@ void ctrl_loop::maze_move_done(bool ok) noexcept {
         (void)s_ch_ctrl.push_text(now_us, line);
         return;
     }
-    maze_arrive(maze_nc_, maze_nr_);
+    maze_arrive(maze_nc_, maze_nr_, maze_nh_);
     enter(bench_phase::maze, now_us);  // next tick: decide
 }
 
@@ -655,6 +701,64 @@ bool ctrl_loop::maze_sonar_fix(uint8_t id, float range_m, int max_cells, float& 
     corr_.seq += 1u;
     corr_pending_ = true;
     ++maze_fixes_;
+    return true;
+}
+
+// One dead end's tile: reads until one is clear or two agree (k_tile_max_reads, k_maze_colour_max_us at most). A tile
+// that stays unknown counts as none (floor): the TELEM line says so, check it.
+bool ctrl_loop::maze_colour_step(uint8_t c, uint8_t r) noexcept {
+    const uint64_t now_us = t_.now_us;
+    core::colour_sample cs{};
+    const bool have = s_colour_mbox.read(cs);
+    if (!maze_col_on_) {
+        maze_col_on_ = true;
+        maze_col_t0_us_ = now_us;
+        maze_col_seq_ = have ? cs.seq : 0u;
+        maze_col_n_ = 0u;
+        maze_col_last_ = core::colour_class::colour_unknown;
+        maze_col_best_ = core::colour_class::colour_unknown;
+        maze_col_best_margin_ = -1.0f;
+        s_colour_read_req.fetch_add(1u);
+        return false;
+    }
+    bool done = now_us - maze_col_t0_us_ > k_maze_colour_max_us;
+    core::colour_class col = maze_col_best_;
+    if (have && cs.seq != maze_col_seq_) {
+        maze_col_seq_ = cs.seq;
+        ++maze_col_n_;
+        perception::colour_refs refs{};
+        const bool calibrated = s_colour_refs_mbox.read(refs) && refs.have != 0u;
+        if (!calibrated) refs = perception::colour_refs{};
+        const perception::tile_result t = perception::classify_tile(cs, refs);
+        char line[64];
+        std::snprintf(line, sizeof(line), "t %u,%u#%u %s d%d m%d %u/%u/%u/%u", c, r, maze_col_n_, tile_name(t.colour),
+                      pct(t.dist[static_cast<uint8_t>(t.best)]), pct(t.margin), cs.raw_off, cs.raw_r, cs.raw_g, cs.raw_b);
+        (void)s_ch_ctrl.push_text(now_us, line);
+        const bool known = t.colour != core::colour_class::colour_unknown && cs.status == core::sample_status::ok;
+        if (known && t.margin > maze_col_best_margin_) {
+            maze_col_best_margin_ = t.margin;
+            maze_col_best_ = t.colour;
+        }
+        if (known && (t.margin >= k_tile_clear_margin ||
+                      (t.colour == maze_col_last_ && t.margin >= k_tile_agree_margin))) {
+            col = t.colour;
+            done = true;
+        } else {
+            col = maze_col_best_;
+            done = done || !calibrated || maze_col_n_ >= k_tile_max_reads;
+        }
+        if (known && t.margin >= k_tile_agree_margin) maze_col_last_ = t.colour;
+        if (!done) s_colour_read_req.fetch_add(1u);
+    }
+    if (!done) return false;
+    maze_col_on_ = false;
+    km_.set_tile(c, r, col);
+    const uint64_t bit = 1ull << planning::maze_model::index(c, r);
+    if (col == core::colour_class::colour_blue) s_maze_blue_cells.fetch_or(bit);
+    if (col == core::colour_class::colour_green) s_maze_green_cells.fetch_or(bit);
+    char line[48];
+    std::snprintf(line, sizeof(line), "read %u,%u: %s (%u reads)", c, r, tile_name(col), maze_col_n_);
+    (void)s_ch_ctrl.push_text(now_us, line);
     return true;
 }
 

@@ -61,6 +61,9 @@ int main(int argc, char** argv) {
     uint16_t pw = 0xFFFFu, po = 0xFFFFu;
     edge_vote ps = edge_vote::unknown;
     char line[256];
+    // FLIPS=1: print every edge that goes from known to unknown (or flips), with the time.
+    const bool flips = std::getenv("FLIPS") != nullptr;
+    edge_vote last[k_rows][k_cols][2]{};
     while (std::fgets(line, sizeof(line), f) != nullptr) {
         if (std::sscanf(line, "%3s", kind) != 1) continue;
         if (kind[0] == 'G') {
@@ -81,13 +84,27 @@ int main(int argc, char** argv) {
             if (std::fabs(q) > 0.1745f) continue;
             ev.add_side_ping(sx, sy, a, rng, echo != 0);
         }
+        if (flips) {
+            for (int r = 0; r < k_rows; ++r) {
+                for (int c = 0; c < k_cols; ++c) {
+                    for (int sd = 0; sd < 2; ++sd) {
+                        const edge_vote v = ev.state(static_cast<uint8_t>(c), static_cast<uint8_t>(r), static_cast<uint8_t>(sd));
+                        if (v != last[r][c][sd] && last[r][c][sd] != edge_vote::unknown) {
+                            std::printf("flip t %7.2f (%d,%d) %c: %s -> %s\n", static_cast<double>(t) * 1e-6, c, r,
+                                        sd == 0 ? 'E' : 'N', name(last[r][c][sd]), name(v));
+                        }
+                        last[r][c][sd] = v;
+                    }
+                }
+            }
+        }
         if (trace) {
             uint16_t w = 0, o = 0;
             ev.votes(static_cast<uint8_t>(tc), static_cast<uint8_t>(tr), static_cast<uint8_t>(ts), w, o);
             const edge_vote s = ev.state(static_cast<uint8_t>(tc), static_cast<uint8_t>(tr), static_cast<uint8_t>(ts));
             if (s != ps || (w / 20u) != (pw / 20u) || (o / 20u) != (po / 20u)) {
-                std::printf("t %7.2f s  %-60.60s  wall %4u open %4u -> %s\n", static_cast<double>(t) * 1e-6,
-                            line, w, o, name(s));
+                std::printf("t %7.2f s  wall %4u open %4u -> %-4s  %.60s", static_cast<double>(t) * 1e-6, w, o,
+                            name(s), line);
                 pw = w;
                 po = o;
                 ps = s;

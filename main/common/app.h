@@ -20,6 +20,7 @@
 #include "capture.h"
 #include "clock.h"
 #include "colour.h"
+#include "tiles.h"
 #include "corner_fit.h"
 #include "cube_complete.h"
 #include "encoders.h"
@@ -249,6 +250,8 @@ extern core::mailbox<core::dir_applied> s_dir_applied;
 extern core::mailbox<core::imu_sample> s_imu_mbox;
 extern core::mailbox<loc_result> s_loc_mbox;          // PLAN -> CTRL
 extern core::mailbox<maze_lock_msg> s_maze_lock_mbox;  // PERCEPT -> CTRL
+extern core::mailbox<core::colour_sample> s_colour_mbox;          // SENSOR_IO -> CTRL: the last colour read
+extern core::mailbox<perception::colour_refs> s_colour_refs_mbox; // TELEM (NVS at boot) / CTRL (calibration) -> CTRL
 extern core::triple_buffer<maze_view> s_maze_views;    // PERCEPT -> CTRL
 extern core::triple_buffer<maze_ask> s_maze_asks;      // CTRL -> PLAN: the explorer question at a cell centre
 extern core::triple_buffer<maze_answer> s_maze_answers;  // PLAN -> CTRL: its next step
@@ -279,6 +282,9 @@ extern std::atomic<uint32_t> s_led_event;        // CTRL -> TELEM: (count << 4) 
 extern std::atomic<uint32_t> s_led_px[pins::rgb_chain_count];       // TELEM -> SENSOR_IO: LED frame, 0x00RRGGBB per index (SENSOR_IO
                                                  // owns the chain; it shows its own colour on the sensor LED while reading)
 extern std::atomic<uint32_t> s_colour_trace_req; // CTRL -> SENSOR_IO: run one colour settle trace
+extern std::atomic<uint32_t> s_colour_read_req;  // CTRL -> SENSOR_IO: one colour read (off R G B) -> s_colour_mbox
+extern std::atomic<uint32_t> s_colour_save_req;  // CTRL -> TELEM: save s_colour_refs_mbox to NVS
+extern std::atomic<uint32_t> s_calib_led;       // CTRL -> TELEM: index 0 colour in the calibration bench (0 = cyan)
 extern std::atomic<bool> s_look_on;              // CTRL -> PERCEPT: calibration "maze look": every LiDAR point shown
 extern std::atomic<uint32_t> s_look_report_req;  // CTRL -> PERCEPT: report the LiDAR distances ahead / left / back / right
 extern std::atomic<bool> s_maze_on;              // CTRL -> PERCEPT: Trial 2 maze lock + evidence
@@ -287,6 +293,8 @@ extern std::atomic<uint32_t> s_maze_applied;     // CTRL -> PERCEPT: the lock se
 extern std::atomic<uint32_t> s_maze_report_req;  // CTRL -> PERCEPT: print the maze lines and edges
 extern std::atomic<uint64_t> s_maze_path_cells;  // CTRL -> PERCEPT: bit per cell index, on the clue path (record 48)
 extern std::atomic<uint64_t> s_maze_read_cells;  // CTRL -> PERCEPT: bit per cell index, dead ends read
+extern std::atomic<uint64_t> s_maze_blue_cells;  // CTRL -> PERCEPT: bit per cell index, blue tile read there
+extern std::atomic<uint64_t> s_maze_green_cells; // CTRL -> PERCEPT: bit per cell index, green tile read there
 // Trial 2 clues: CTRL fills s_clues once, then bumps s_clues_save_req; TELEM saves it to NVS (flash writes stall
 // both cores' caches for ms: never from CTRL).
 extern core::maze_clues s_clues;
@@ -404,5 +412,19 @@ void lidar_task(void*);      // io/lidar_task.cpp
 void percept_task(void*);    // percept/percept_task.cpp
 void plan_task(void*);       // plan/plan_task.cpp
 void telem_task(void*);      // telem/telem_task.cpp
+
+// A colour distance / margin in % for TELEM text.
+inline int pct(float v) { return static_cast<int>(std::lround(v * 100.0f)); }
+
+// A tile colour for TELEM text (colour_black = the bare floor: no tile).
+inline const char* tile_name(core::colour_class c) {
+    switch (c) {
+        case core::colour_class::colour_blue: return "blue";
+        case core::colour_class::colour_green: return "green";
+        case core::colour_class::colour_red: return "red";
+        case core::colour_class::colour_black: return "none";
+        default: return "unknown";
+    }
+}
 
 }  // namespace perabot::app
