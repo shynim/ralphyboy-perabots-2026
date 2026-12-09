@@ -110,6 +110,39 @@ void primitives::start_turn_by(const core::pose& start_pose,
     timeout_us_ = (timeout_us > 0ULL) ? timeout_us : cfg_.default_timeout_us;
 }
 
+void primitives::start_follow_line(const core::pose& start_pose,
+                                   float speed_mps,
+                                   float max_dist_m,
+                                   uint64_t now_us,
+                                   uint64_t timeout_us) noexcept {
+    kind_ = primitive_kind::follow_line;
+    status_ = primitive_status::running;
+    start_pose_ = start_pose;
+    last_pose_ = start_pose;
+    const float mag = (std::fabs(speed_mps) > 1e-3f) ? std::fabs(speed_mps) : 0.15f;
+    cmd_speed_mps_ = core::clamp_float(mag, 0.02f, cfg_.max_linear_mps);
+    travel_m_ = 0.0f;
+    stop_at_m_ = std::fmax(max_dist_m, 0.0f);
+    line_valid_ = false;
+    line_e_m_ = 0.0f;
+    ref_yaw_rad_ = start_pose.angle_rad;  // held until the first good read
+    cur_vx_mps_ = 0.0f;
+    cur_omega_radps_ = 0.0f;
+    t_settled_s_ = 0.0f;
+    progress_ = 0.0f;
+    start_time_us_ = now_us;
+    timeout_us_ = (timeout_us > 0ULL) ? timeout_us : cfg_.default_timeout_us;
+}
+
+void primitives::set_line(float offset_m, bool valid) noexcept {
+    line_valid_ = valid && std::isfinite(offset_m);
+    if (line_valid_) line_e_m_ = offset_m;
+}
+
+void primitives::stop_after(float dist_m) noexcept {
+    if (kind_ == primitive_kind::follow_line) stop_at_m_ = travel_m_ + std::fmax(dist_m, 0.0f);
+}
+
 void primitives::start_follow_path(const float* path_x_m,
                                    const float* path_y_m,
                                    size_t path_len,
@@ -241,6 +274,49 @@ primitive_output primitives::step(const core::pose& current_pose,
         // Profiles already limit acceleration, so no extra slew here.
         cur_vx_mps_ = vx;
         cur_omega_radps_ = omega_ff + corr;
+        out.target = twist_to_wheels(cur_vx_mps_, cur_omega_radps_, cfg_.track_width_m, cfg_.max_linear_mps);
+        out.status = status_;
+        out.progress = progress_;
+        return out;
+    }
+    if (kind_ == primitive_kind::follow_line) {
+        // Travel along the robot's own heading (encoder pose): + forward.
+        const float dx = current_pose.x_m - last_pose_.x_m;
+        const float dy = current_pose.y_m - last_pose_.y_m;
+        travel_m_ += dx * std::cos(current_pose.angle_rad) + dy * std::sin(current_pose.angle_rad);
+        last_pose_ = current_pose;
+        const float left_m = stop_at_m_ - travel_m_;
+        progress_ = (stop_at_m_ > 1e-6f) ? core::clamp_float(travel_m_ / stop_at_m_, 0.0f, 1.0f) : 1.0f;
+        // Speed: accel limit up, brake so it stops at stop_at (v^2 = 2 a d), as the trapezoid would.
+        const float a = cfg_.linear_accel_mps2;
+        const float v_brake = (left_m > 0.0f) ? std::sqrt(2.0f * a * left_m) : 0.0f;
+        const float v_want = std::fmin(cmd_speed_mps_, v_brake);
+        cur_vx_mps_ = slew_toward(cur_vx_mps_, v_want, a * safe_dt);
+        if (left_m <= 0.001f || (v_want < 0.01f && cur_vx_mps_ < 0.01f)) {
+            cur_vx_mps_ = 0.0f;
+            t_settled_s_ += safe_dt;
+            if (t_settled_s_ >= cfg_.settle_s) {
+                status_ = primitive_status::completed;
+                progress_ = 1.0f;
+                cur_omega_radps_ = 0.0f;
+                out.status = status_;
+                out.progress = progress_;
+                return out;
+            }
+        }
+        float omega = 0.0f;
+        if (line_valid_ && cur_vx_mps_ > 0.0f) {
+            const float L = cfg_.line_sensor_ahead_m;
+            const float e = line_e_m_;
+            omega = cfg_.line_pp_gain * cur_vx_mps_ * 2.0f * e / (L * L + e * e);
+            omega = core::clamp_float(omega, -cfg_.max_angular_radps, cfg_.max_angular_radps);
+            ref_yaw_rad_ = current_pose.angle_rad;  // the heading to hold if the line goes
+        } else {
+            const float heading_err = core::wrap_angle_rad(ref_yaw_rad_ - current_pose.angle_rad);
+            omega = core::clamp_float(cfg_.heading_kp_per_s * heading_err, -cfg_.max_heading_corr_radps,
+                                      cfg_.max_heading_corr_radps);
+        }
+        cur_omega_radps_ = omega;
         out.target = twist_to_wheels(cur_vx_mps_, cur_omega_radps_, cfg_.track_width_m, cfg_.max_linear_mps);
         out.status = status_;
         out.progress = progress_;

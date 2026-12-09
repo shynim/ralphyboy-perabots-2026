@@ -31,6 +31,7 @@
 #include "imu.h"
 #include "lidar.h"
 #include "line.h"
+#include "line_events.h"
 #include "line_position.h"
 #include "mailbox.h"
 #include "map_builder.h"
@@ -72,13 +73,18 @@ namespace planning = perabot::planning;
 enum class bench_phase : uint8_t {
     waiting = 0, rest = 1, localise = 2, locating = 3, map = 4, exit = 5, look = 6, spin = 7, plan = 8, drive = 9,
     door = 10, settle = 11, done = 12, halted = 13, recover = 14, aim = 15, scan = 16,
-    servo = 17,  // arm servo setup (not reachable since 7 Dec)
+    servo = 17,  // unused since 9 Dec (the arm setup is calibration 3, phase calib)
     calib = 18,  // colour calibration (ctrl_calib.cpp)
     maze = 19,        // task 2: standing (maze lock, waiting for go, deciding the next cell)
     maze_turn = 20,   // task 2: turning on the spot at a cell centre
     maze_drive = 21,  // task 2: driving to the next cell centre
     maze_read = 22,   // task 2: driving into a dead end (colour sensor over its centre)
-    maze_back = 23    // task 2: reversing out of a dead end to the cell it came from
+    maze_back = 23,   // task 2: reversing out of a dead end to the cell it came from
+    line = 24,        // task 3 (line bench): standing on the line
+    line_follow = 25, // task 3: following the line (stops on the centre of a junction / at an end)
+    line_turn = 26,   // task 3: turning on a junction, or sweeping to find the line again
+    pick_move = 27,   // task 3: pickup move (back off, turn 180, reverse onto the piece)
+    pick_arm = 28     // task 3: pickup arm step (lower + open, grip, lift)
 };
 
 // confirm / refused blink index 0 (tasks); calib_confirm / calib_refused blink index 1 (calibrations).
@@ -295,6 +301,17 @@ extern std::atomic<uint8_t> s_line_mode;      // CTRL -> SENSOR_IO: QTR reads 0 
 extern core::mailbox<core::line_sample> s_line_mbox;  // SENSOR_IO -> CTRL: the last QTR read (raw us)
 extern core::mailbox<perception::line_calib> s_line_cal_mbox;  // TELEM (NVS at boot) / CTRL (calibration) -> CTRL
 extern std::atomic<uint32_t> s_line_save_req;    // CTRL -> TELEM: save s_line_cal_mbox to NVS
+// The arm's 5 servo positions (pulse us, k_servo_poses order: grip retracted, gripped; lift down, neutral, up),
+// set in calibration 3 and saved to NVS as one blob. Defaults = tuning::servo_*_us (7 Dec).
+struct arm_positions {
+    uint32_t magic;
+    uint16_t version;
+    uint32_t crc32;
+    uint16_t us[k_servo_poses];
+};
+inline constexpr uint32_t k_arm_positions_magic = 0x324D5241u;  // "ARM2" (9 Dec: the ARM1 blob is ignored = reset)
+extern core::mailbox<arm_positions> s_arm_mbox;  // TELEM (NVS at boot) / CTRL (calibration) -> CTRL
+extern std::atomic<uint32_t> s_arm_save_req;     // CTRL -> TELEM: save s_arm_mbox to NVS
 extern std::atomic<uint8_t> s_calib_sel;       // CTRL -> TELEM: the picked calibration (LED index 1), 0 none
 extern std::atomic<uint32_t> s_calib_led;       // CTRL -> TELEM: index 1 status in a calibration (0 = the calibration colour)
 extern std::atomic<bool> s_maze_on;              // CTRL -> PERCEPT: Trial 2 maze lock + evidence
@@ -341,7 +358,7 @@ extern core::telem_channel* const s_channels[7];
 // ---------------------------------------------------------------- hardware (board.cpp)
 extern hal::EspI2cBus s_i2c;                   // SENSOR_IO only after init
 extern drivers::expander_driver s_expander;    // SENSOR_IO only after init
-extern hal::EspPwmOutput s_servo_grip;   // CTRL only; no pulses (ctrl_servo not reachable)
+extern hal::EspPwmOutput s_servo_grip;   // CTRL only; pulses only in the arm calibration (ctrl_servo.cpp)
 extern hal::EspPwmOutput s_servo_lift;
 extern drivers::motor_driver s_motors;         // CTRL
 extern drivers::encoders_driver s_encoders;    // CTRL

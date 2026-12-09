@@ -115,6 +115,28 @@ inline constexpr float qtr_on_line_frac = 0.20f;      // library 200 / 1000
 inline constexpr uint16_t qtr_min_range_us = 300u;
 inline constexpr uint64_t qtr_sweep_max_us = 10000000ull;  // a calibration sweep stops itself after 10 s
 inline constexpr uint8_t qtr_junction_confirm_sweeps = 3u;
+// Task 3 line events (perception/line_events.h, 9 Dec). Pitch 9.5 mm: a 20 mm line darkens 2-3 channels.
+inline constexpr float qtr_dark_frac = 0.50f;          // a channel above this (calibrated 0..1) is dark
+inline constexpr uint8_t qtr_wide_channels = 4u;       // this many dark, touching an end channel = a branch / crossing
+inline constexpr float line_jct_open_m = 0.006f;       // wide this long before it counts (one noisy read never does)
+inline constexpr float line_jct_after_m = 0.020f;      // past the crossing line: then a line ahead or not (straight)
+                                                       // (short: at 0.20 m/s the stop needs 4 cm of the 9.8 left)
+inline constexpr float line_jct_area_m = 0.045f;       // wide this long = a dark area (a coloured square), not a line
+inline constexpr float line_end_white_m = 0.020f;      // all white this long = the line ended (or was lost)
+// Corner fallback (9 Dec: a left corner read as a line end when the line was ~1 cm toward the branch side, so only 3
+// channels went dark): >= this many dark touching an end channel = a branch hint; the line vanishing within
+// line_hint_memory_m of a hint = a corner / T to that side, not an end.
+inline constexpr uint8_t qtr_hint_channels = 3u;
+inline constexpr float line_hint_memory_m = 0.040f;
+inline constexpr float line_jct_width_m = 0.020f;      // rulebook black line width: the junction centre is half past
+// Piece approach (expect_square): the black line in the middle ends in the coloured square, where all 8 channels
+// read alike (user, 9 Dec). Alike = max - min of the calibrated reads below this, for line_square_confirm_m.
+inline constexpr float qtr_square_spread = 0.30f;
+inline constexpr float line_square_confirm_m = 0.003f;
+inline constexpr float pick_approach_mps = 0.05f;      // stops ~3 mm past the edge (0.5 m/s^2)
+// Task 3 line follow (control/primitives follow_line): pure pursuit to the sensed line point at the QTR row.
+inline constexpr float line_follow_mps = 0.20f;  // 0.15 worked 9 Dec; faster on request
+inline constexpr float line_pp_gain = 1.0f;            // 1 = damping ~0.7 (linearised: s^2 + 2k v/L s + 2k v^2/L^2)
 inline constexpr uint8_t maze_wall_vote_threshold = 3u;
 // Trial 2 maze, from the step 2 bench (7 Dec, log 20261207_154630 + tape): white walls.
 // Sonars F / L / R all read ~10 mm short (L + R + 100 mm = 225 vs 245 tape; F 415 vs 425 tape from the axle): add this.
@@ -200,12 +222,13 @@ inline constexpr uint16_t telem_udp_port = 47269u;  // robot and PC both use thi
 inline constexpr uint16_t ota_http_port = 8032u;     // debug builds: OTA upload server (tools/ota.py)
 inline constexpr uint32_t telem_ctrl_decimation = 2u;  // CTRL snapshot every 2nd tick = 100 Hz
 
-// Arm servo positions (MG90S pulse widths), measured with task 4 on the assembled arm, 7 Dec.
-// Never command outside these: they are the mechanism's travel. Lift up blocks the LiDAR.
-inline constexpr uint16_t servo_grip_retracted_us = 1380u;
-inline constexpr uint16_t servo_grip_gripped_us = 1800u;
-inline constexpr uint16_t servo_lift_down_us = 1650u;
-inline constexpr uint16_t servo_lift_neutral_us = 1260u;
-inline constexpr uint16_t servo_lift_up_us = 990u;
+// Arm servo positions (MG90S pulse widths): the defaults until the arm calibration saves its own (NVS "arm_cal").
+// Reset to the centre 9 Dec (user: calibrate from the beginning; the grip pushed on its stop at 1380). Measured 7 Dec:
+// grip retracted 1380 / gripped 1800, lift down 1650 / neutral 1260 / up 990. Lift up blocks the LiDAR.
+inline constexpr uint16_t servo_grip_retracted_us = 1500u;
+inline constexpr uint16_t servo_grip_gripped_us = 1500u;
+inline constexpr uint16_t servo_lift_down_us = 1500u;
+inline constexpr uint16_t servo_lift_neutral_us = 1500u;
+inline constexpr uint16_t servo_lift_up_us = 1500u;
 
 }  // namespace perabot::config::tuning

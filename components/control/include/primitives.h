@@ -13,7 +13,8 @@ enum class primitive_kind : uint8_t {
     stop = 0,
     drive_distance = 1,
     turn_to = 2,
-    follow_path = 3
+    follow_path = 3,
+    follow_line = 4
 };
 
 enum class primitive_status : uint8_t {
@@ -54,6 +55,10 @@ struct primitive_config {
     float max_lat_accel_mps2 = 0.0f;
     float path_goal_gain_per_s = 4.0f;
     float path_sharp_corner_rad = 0.5236f;  // sharper corners: stop on the point, turn on the spot
+    // follow_line (Task 3): pure pursuit to the line point the QTR row sees, line_sensor_ahead_m ahead of the axle:
+    // omega = gain x v x 2e / (L^2 + e^2). No line (junction, white): hold the heading of the last good read.
+    float line_pp_gain = 1.0f;
+    float line_sensor_ahead_m = 0.073f;
 };
 
 struct primitive_output {
@@ -99,6 +104,17 @@ public:
     void update_path(const float* path_x_m,
                      const float* path_y_m,
                      size_t path_len) noexcept;
+    // Task 3: follow the line under the QTR row forward at speed_mps for at most max_dist_m (then stops, completed).
+    // Feed set_line every tick; stop_after(d) stops d further on (the profile brakes; completed when still).
+    void start_follow_line(const core::pose& start_pose,
+                           float speed_mps,
+                           float max_dist_m,
+                           uint64_t now_us,
+                           uint64_t timeout_us = 0ULL) noexcept;
+    void set_line(float offset_m, bool valid) noexcept;  // + = line to the robot's left of the row centre
+    void stop_after(float dist_m) noexcept;
+    float follow_travel_m() const noexcept { return travel_m_; }  // driven since start_follow_line (pose, +fwd)
+
     // The timeout counts again from now (a path that was lengthened while being driven).
     void restart_timeout(uint64_t now_us) noexcept { start_time_us_ = now_us; }
 
@@ -154,6 +170,12 @@ private:
     float cur_vx_mps_{0.0f};
     float cur_omega_radps_{0.0f};
     float progress_{0.0f};
+    // follow_line
+    float travel_m_{0.0f};
+    float stop_at_m_{0.0f};
+    float line_e_m_{0.0f};
+    bool line_valid_{false};
+    core::pose last_pose_{};
 
     uint64_t start_time_us_{0ULL};
     uint64_t timeout_us_{0ULL};

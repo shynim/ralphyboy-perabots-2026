@@ -89,6 +89,7 @@ void telem_task(void*) {
     uint32_t clues_saved = s_clues_save_req.load();
     uint32_t colour_saved = s_colour_save_req.load();
     uint32_t line_saved = s_line_save_req.load();
+    uint32_t arm_saved = s_arm_save_req.load();
     bool nvs_ready = s_nvs.init("perabot");
     {  // the colour calibration from the last time (venue light: recalibrate there)
         perception::colour_refs refs{};
@@ -115,6 +116,19 @@ void telem_task(void*) {
         }
         if (valid) s_line_cal_mbox.write(cal);
         std::printf("line calibration: %s\n", valid ? "loaded from NVS" : (found ? "NVS blob invalid" : "none"));
+    }
+    {  // the arm positions from the last time (none = tuning.h defaults, CTRL fills them in)
+        arm_positions arm{};
+        bool found = false;
+        const bool ok = nvs_ready && s_nvs.load_blob("arm_cal", &arm, sizeof(arm), found) && found;
+        bool valid = false;
+        if (ok && arm.magic == k_arm_positions_magic) {
+            const uint32_t crc = arm.crc32;
+            arm.crc32 = 0u;
+            valid = core::crc32(reinterpret_cast<const uint8_t*>(&arm), sizeof(arm)) == crc;
+        }
+        if (valid) s_arm_mbox.write(arm);
+        std::printf("arm calibration: %s\n", valid ? "loaded from NVS" : (found ? "NVS blob invalid" : "none"));
     }
 
     for (;;) {
@@ -193,6 +207,19 @@ void telem_task(void*) {
                 ok = (nvs_ready || (nvs_ready = s_nvs.init("perabot"))) && s_nvs.save_blob("line_cal", &cal, sizeof(cal));
             }
             (void)s_ch_telem.push_text(now_us, ok ? "line: calibration saved to NVS" : "line: NVS save FAILED");
+        }
+        if (s_arm_save_req.load() != arm_saved) {
+            arm_saved = s_arm_save_req.load();
+            arm_positions arm{};
+            bool ok = s_arm_mbox.read(arm);
+            if (ok) {
+                arm.magic = k_arm_positions_magic;
+                arm.version = 1u;
+                arm.crc32 = 0u;
+                arm.crc32 = core::crc32(reinterpret_cast<const uint8_t*>(&arm), sizeof(arm));
+                ok = (nvs_ready || (nvs_ready = s_nvs.init("perabot"))) && s_nvs.save_blob("arm_cal", &arm, sizeof(arm));
+            }
+            (void)s_ch_telem.push_text(now_us, ok ? "arm: positions saved to NVS" : "arm: NVS save FAILED");
         }
         // An uploaded image confirms itself once it has shown it can take the next upload (and ran 10 s).
         if (!confirmed && s_ota.running() && s_link.has_ip() && now_us >= 10000000ull) {

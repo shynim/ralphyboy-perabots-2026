@@ -63,6 +63,8 @@ std::atomic<uint8_t> s_line_mode{0u};
 core::mailbox<core::line_sample> s_line_mbox;
 core::mailbox<perception::line_calib> s_line_cal_mbox;
 std::atomic<uint32_t> s_line_save_req{0u};
+core::mailbox<arm_positions> s_arm_mbox;
+std::atomic<uint32_t> s_arm_save_req{0u};
 std::atomic<bool> s_maze_on{false};
 std::atomic<uint32_t> s_maze_lock_req{0u};
 std::atomic<uint32_t> s_maze_applied{0u};

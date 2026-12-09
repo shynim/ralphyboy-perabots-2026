@@ -3,7 +3,7 @@
 //   mode 1, colour trace: LED index 2 off R off G off B off W, 0.5 s each; TELEM text "col ..." (settle summary) and
 //     "cr ..." (readings every 20 ms).
 //   mode 2, colour calibration and mode 3, colour test: see calib_colour.
-// Calibration 2, the line sensor (QTR-8RC): one sweep, see calib_line.
+// Calibration 2, the line sensor (QTR-8RC): one sweep, see calib_line. Calibration 3, the arm: ctrl_servo.cpp.
 #include "ctrl.h"
 
 namespace perabot::app {
@@ -16,6 +16,10 @@ void ctrl_loop::calib_start() noexcept {
     enter(bench_phase::calib, t_.now_us);
     if (calib_sel_ == 0u) calib_sel_ = 1u;  // hold without a pick = the first (colour)
     s_calib_sel.store(calib_sel_);
+    if (calib_sel_ == 3u) {
+        arm_start();
+        return;
+    }
     if (calib_sel_ == 2u) {  // straight into the sweep
         line_sweep_us_ = t_.now_us;
         line_sweep_n_ = 0u;
@@ -46,14 +50,19 @@ void ctrl_loop::calib_mode(uint8_t mode) noexcept {
     (void)s_ch_ctrl.push_text(t_.now_us, k_mode_text[(mode - 1u) % k_calib_modes]);
 }
 
-void ctrl_loop::calib_step(bool tapped1, bool tapped2, bool held) noexcept {
+void ctrl_loop::calib_step(bool tapped1, bool tapped2, bool held, bool held1) noexcept {
     const uint64_t now_us = t_.now_us;
     if (held) {
         s_calib_led.store(0u);
         s_line_mode.store(0u);
+        servo_release();
         post_led_event(led_event::calib_confirm);
         enter(bench_phase::waiting, now_us);
         (void)s_ch_ctrl.push_text(now_us, "calib ended");
+        return;
+    }
+    if (calib_sel_ == 3u) {
+        arm_step(tapped1, tapped2, held1);
         return;
     }
     if (calib_sel_ == 2u) {

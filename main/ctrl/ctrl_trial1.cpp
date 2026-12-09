@@ -261,8 +261,9 @@ size_t ctrl_loop::take_path(const plan_msg& pm) noexcept {
 // ---------------------------------------------------------------- sequence
 
 // Idle: button 2 taps cycle the task (1 -> 2 -> 3 -> 1, blink red / green / blue), a 1 s hold on button 2 starts it;
-// button 1 taps cycle the calibration (blink cyan), a 1 s hold on button 1 enters it (double white blink). Task 1 then spins the LiDAR up and starts once its rpm is in band. While a run is on: its phases.
+// button 1 taps cycle the calibration (index 1: cyan colour, magenta line, yellow arm), a 1 s hold on button 1 enters it (double white blink). Task 1 then spins the LiDAR up and starts once its rpm is in band. While a run is on: its phases.
 void ctrl_loop::sequence() noexcept {
+    arm_servo_tick();  // servos glide; soft everywhere except the arm calibration's set / test
     const uint32_t taps = s_btn2_taps.load();
     const uint32_t holds = s_btn2_holds.load();
     const bool tapped = taps != taps_seen_;
@@ -282,13 +283,13 @@ void ctrl_loop::sequence() noexcept {
         s_lidar_on.store(false);
         s_sonar_on.store(false);
     }
-    if (ph_ == bench_phase::servo) {
-        servo_step(tapped1, tapped, held);
-    } else if (ph_ == bench_phase::calib) {
-        calib_step(tapped1, tapped, held);
+    if (ph_ == bench_phase::calib) {
+        calib_step(tapped1, tapped, held, held1);
     } else if (ph_ == bench_phase::maze || ph_ == bench_phase::maze_turn || ph_ == bench_phase::maze_drive ||
                ph_ == bench_phase::maze_read || ph_ == bench_phase::maze_back) {
         maze_step(tapped1, tapped, held);
+    } else if (board_phase()) {
+        board_step(tapped, held);
     } else if (idle) {
         task_select(tapped1, tapped, held1, held, spinning_up);
     } else {
@@ -311,8 +312,9 @@ void ctrl_loop::task_select(bool tapped1, bool tapped2, bool held1, bool held, b
         calib_sel_ = static_cast<uint8_t>(calib_sel_ % k_calib_count + 1u);
         s_calib_sel.store(calib_sel_);  // index 1 shows it (cyan colour, magenta line)
         if (ph_ != bench_phase::waiting) enter(bench_phase::waiting, now_us);
-        (void)s_ch_ctrl.push_text(now_us, calib_sel_ == 2u ? "line calib selected: hold button 1"
-                                                           : "colour calib selected: hold button 1");
+        (void)s_ch_ctrl.push_text(now_us, calib_sel_ == 3u   ? "arm calib selected: hold button 1"
+                                           : calib_sel_ == 2u ? "line calib selected: hold button 1"
+                                                              : "colour calib selected: hold button 1");
     } else if (!spinning_up && held1) {  // hold button 1: the calibration (none picked = the first)
         if (s_ota.busy()) {
             post_led_event(led_event::calib_refused);
@@ -331,6 +333,8 @@ void ctrl_loop::task_select(bool tapped1, bool tapped2, bool held1, bool held, b
         } else if (task_sel_ == 2u) {
             post_led_event(led_event::confirm);
             maze_start();
+        } else if (task_sel_ == 3u) {
+            board_start();  // blinks confirm / refused itself (needs the line calibration)
         } else if (task_sel_ != 1u) {
             post_led_event(led_event::confirm);
             char line[48];
@@ -550,6 +554,10 @@ void ctrl_loop::next_step() noexcept {
     if (finished && (ph == bench_phase::maze_turn || ph == bench_phase::maze_drive ||
                      ph == bench_phase::maze_read || ph == bench_phase::maze_back)) {
         maze_move_done(t_.step_done || t_.po.status == perabot::control::primitive_status::completed);
+        return;
+    }
+    if (finished && (ph == bench_phase::line_follow || ph == bench_phase::line_turn || ph == bench_phase::pick_move)) {
+        board_move_done(t_.step_done || t_.po.status == perabot::control::primitive_status::completed);
         return;
     }
     if (finished) {

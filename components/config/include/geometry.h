@@ -95,7 +95,7 @@ inline constexpr sensor_pose_2d sonar_poses[sonar_count] = {
     {0.056f, -0.050f, -1.57079633f},
 };
 
-inline constexpr float qtr_axle_forward_m = 0.073f;  // CAD sensor row (5 Dec), was 0.065
+inline constexpr float qtr_axle_forward_m = 0.088f;  // measured by the user 9 Dec (CAD said 0.073: junction stops short)
 inline constexpr float qtr_lateral_offset_m = 0.0f;
 inline constexpr float qtr_pitch_m = 0.009525f;  // 0.375 in QTR-8RC sensor pitch
 inline constexpr bool qtr_ch1_on_left = false;   // channel 1 (GPIO 4) is on the robot's RIGHT (user, 9 Dec)

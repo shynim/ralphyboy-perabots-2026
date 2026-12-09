@@ -36,7 +36,7 @@ bool led_event_frame(led_event e, uint64_t t, hal::rgb8& px) {
 }
 
 // Index 0 = tasks only: the bench state while a task runs (off at power-on / after a tap / in a calibration).
-// Index 1 = calibrations only: the pick while idle and the one running (1 colour = cyan, 2 line = magenta), replaced
+// Index 1 = calibrations only: the pick while idle and the one running (1 colour = cyan, 2 line = magenta, 3 arm = yellow), replaced
 // by its status (s_calib_led: colour surface / result, line sweep amber) while set; off otherwise.
 void led_state_frame(uint64_t now_us, hal::rgb8* px) {
     const auto ph = static_cast<bench_phase>(s_phase.load());
@@ -51,13 +51,17 @@ void led_state_frame(uint64_t now_us, hal::rgb8* px) {
         case bench_phase::recover: c = blink ? hal::rgb8{k_led_max, k_led_max / 3u, 0} : hal::rgb8{0, 0, 0}; break;
         case bench_phase::settle:
         case bench_phase::done: c = hal::rgb8{k_led_max, k_led_max, k_led_max}; break;
-        case bench_phase::servo: c = hal::rgb8{k_led_max, 0, k_led_max}; break;
         case bench_phase::calib: c = hal::rgb8{0, 0, 0}; break;  // tasks only on index 0: calibrations on index 1
         case bench_phase::maze:
         case bench_phase::maze_turn:
         case bench_phase::maze_read:
         case bench_phase::maze_back:
         case bench_phase::maze_drive: c = hal::rgb8{0, k_led_max, 0}; break;  // green: task 2
+        case bench_phase::line:
+        case bench_phase::line_follow:
+        case bench_phase::line_turn:
+        case bench_phase::pick_move:
+        case bench_phase::pick_arm: c = hal::rgb8{0, 0, k_led_max}; break;  // blue: task 3
         case bench_phase::halted: c = blink ? hal::rgb8{k_led_max, 0, 0} : hal::rgb8{0, 0, 0}; break;
         default: c = hal::rgb8{0, k_led_max, 0}; break;  // exit, look, spin, plan, drive, door, aim, scan
     }
@@ -70,6 +74,7 @@ void led_state_frame(uint64_t now_us, hal::rgb8* px) {
                 ? hal::rgb8{static_cast<uint8_t>(v >> 16), static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v)}
             : (sel == 1u) ? hal::rgb8{0, k_led_max, k_led_max}
             : (sel == 2u) ? hal::rgb8{k_led_max, 0, k_led_max}
+            : (sel == 3u) ? hal::rgb8{k_led_max, k_led_max, 0}
                           : hal::rgb8{0, 0, 0};
 }
 }  // namespace perabot::app

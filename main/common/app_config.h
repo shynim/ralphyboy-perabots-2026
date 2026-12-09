@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "board_solver.h"
 #include "geometry.h"
 #include "pins.h"
 #include "sdkconfig.h"
@@ -53,15 +54,44 @@ inline constexpr uint64_t k_btn2_hold_us = 1000000ull;       // held this long =
 inline constexpr uint64_t k_spinup_min_us = 1500000ull;      // LiDAR motor on -> at least this before the run starts
 inline constexpr uint64_t k_spinup_timeout_us = 10000000ull; // rpm still out of band: give up, back to idle
 inline constexpr uint8_t k_task_count = 3u;                  // button 2 taps cycle 1..3: the 3 trials
-inline constexpr uint8_t k_calib_count = 2u;                 // button 1 taps cycle these: 1 = colour, 2 = line (ctrl_calib.cpp)
-// The arm servo setup (ctrl_servo.cpp) is kept but NOT reachable (user, 7 Dec): call servo_start() from task_select
-// to bring it back.
-// Arm servo setup (MG90S): pulse widths, 1500 us = 90 deg.
+// Task 3 board run (ctrl_trial3.cpp, planning/board_solver.h). Clues for now: this test set (user, 9 Dec), not
+// Task 2's NVS. {blue tiles, green tiles, right turns, left turns}: figure 1's (3 2 5 4) -> blue side, win 7.
+inline constexpr planning::board_clues k_board_test_clues = {3u, 2u, 5u, 4u};
+inline constexpr bool k_green_left = true;          // at the collection crossing, heading to the board (home + rulebook)
+// Grid until measured on the way (junction to junction): rulebook cells 30 across x 40 deep.
+inline constexpr float k_board_half_w_m = 0.15f;
+inline constexpr float k_board_depth_m = 0.40f;
+inline constexpr float k_end_axle_in_m = 0.125f;    // END square 25 cm: the axle stops this far past its edge
+inline constexpr uint64_t k_line_follow_timeout_us = 30000000ull;
+inline constexpr float k_line_follow_max_m = 3.0f;       // one follow never drives farther than this
+inline constexpr float k_line_turn_radps = 2.2f;    // Task 3 turns and the follower's steering cap (use_board_limits)
+inline constexpr float k_line_search_rad = 0.35f;        // no line after a turn: sweep +-20 deg
+inline constexpr float k_line_found_m = 0.015f;          // the line counts as found this close to the row centre
+inline constexpr uint64_t k_line_move_timeout_us = 5000000ull;
+// Pickup (no rear sensor): a lowercase program letter = take that way, then follow slowly to a piece. At the square
+// edge: stop, back off, turn 180, lower + open, reverse until the piece centre (5 cm past the edge, square 10 cm)
+// is k_pick_grip_depth_m behind the axle + push, grip, lift neutral, follow the line forward.
+inline constexpr float k_pick_backoff_m = 0.06f;
+inline constexpr float k_pick_square_half_m = 0.05f;
+inline constexpr float k_pick_grip_depth_m = 0.080f;  // piece centre behind the axle when held: GUESS, tune
+inline constexpr float k_pick_push_m = 0.010f;        // reverse this much more: the piece presses into the jaws
+inline constexpr float k_pick_mps = 0.08f;
+// Task 3: the grip opens and closes fast (a slow glide looked like leaving before the grip, 9 Dec), then the robot
+// holds this long before the next step.
+inline constexpr float k_grip_close_us_per_s = 3000.0f;
+inline constexpr uint64_t k_pick_grip_hold_us = 1000000ull;  // after the grip opens / closes (no feedback: margin)
+inline constexpr uint64_t k_pick_lift_hold_us = 500000ull;   // after a lift move
+inline constexpr uint64_t k_place_open_hold_us = 400000ull;  // place: after the grip snaps open
+inline constexpr uint8_t k_calib_count = 3u;  // button 1 taps cycle: 1 colour, 2 line (ctrl_calib.cpp), 3 arm (ctrl_servo.cpp)
+// Arm calibration (MG90S): pulse widths, 1500 us = 90 deg.
 inline constexpr uint8_t k_servo_poses = 5u;                 // grip retracted / gripped, lift down / neutral / up
 inline constexpr uint16_t k_servo_centre_us = 1500u;
 inline constexpr uint16_t k_servo_min_us = 600u;             // jog limits, inside the servo's own range
 inline constexpr uint16_t k_servo_max_us = 2400u;
 inline constexpr int k_servo_step_us = 30;                   // one tap, ~3 deg
+inline constexpr float k_servo_slew_us_per_s = 400.0f;       // servos glide to a target (~40 deg/s), no jumps
+inline constexpr float k_servo_slew_task_us_per_s = 1000.0f; // Task 3 arm moves (~100 deg/s): smooth, not slow (user)
+inline constexpr uint64_t k_arm_seq_dwell_us = 400000ull;    // test sequence: wait this long at each position
 // Trial 1 v2 start: out of START on an arc (no turn on the spot near the walls: the open gripper sweeps 12.7 cm),
 // then one slow spin about 31 cm / 46 cm from the start walls, where each black wall is seen face-on within 0.5 m.
 inline constexpr float k_exit_straight_m = 0.06f;

@@ -53,6 +53,8 @@ perabot::control::primitive_config primitive_cfg() {
     c.max_lat_accel_mps2 = tuning::path_max_lat_accel_mps2;
     c.path_goal_gain_per_s = tuning::path_goal_gain_per_s;
     c.path_sharp_corner_rad = tuning::path_sharp_corner_rad;
+    c.line_pp_gain = tuning::line_pp_gain;
+    c.line_sensor_ahead_m = geometry::qtr_axle_forward_m;
     return c;
 }
 
@@ -67,6 +69,16 @@ void use_maze_limits(bool on) noexcept {
         c.max_angular_radps = k_maze_turn_radps;
         c.max_lat_accel_mps2 = k_maze_lat_accel_mps2;
         c.path_sharp_corner_rad = k_maze_sharp_rad;
+        c.yaw_tolerance_rad = k_maze_yaw_tol_rad;
+    }
+    s_prim.set_config(c);
+}
+
+// Task 3: turns at k_line_turn_radps (also the line follower's steering cap), done within Task 2's 1.5 deg.
+void use_board_limits(bool on) noexcept {
+    perabot::control::primitive_config c = primitive_cfg();
+    if (on) {
+        c.max_angular_radps = k_line_turn_radps;
         c.yaw_tolerance_rad = k_maze_yaw_tol_rad;
     }
     s_prim.set_config(c);
@@ -150,7 +162,9 @@ void ctrl_loop::step_primitive() noexcept {
                        ph == bench_phase::door || (ph == bench_phase::recover && rec_step_ == 2u) ||
                        (ph == bench_phase::aim && aim_leg_ == 0u) || ph == bench_phase::scan ||
                        ph == bench_phase::maze_turn || ph == bench_phase::maze_drive ||
-                       ph == bench_phase::maze_read || ph == bench_phase::maze_back) &&
+                       ph == bench_phase::maze_read || ph == bench_phase::maze_back ||
+                       ph == bench_phase::line_follow || ph == bench_phase::line_turn ||
+                       ph == bench_phase::pick_move) &&
                       !t_.step_done;
     if (t_.moving_phase) {
         t_.po = s_prim.step(t_.pose, t_.dt_s, t_.now_us);

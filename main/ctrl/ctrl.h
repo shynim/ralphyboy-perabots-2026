@@ -23,6 +23,10 @@ float trail_back_m(const core::pose& p);
 
 // Task 2's motion limits (faster turns, corner arcs) on / Trial 1's (ctrl_task.cpp).
 void use_maze_limits(bool on) noexcept;
+void use_board_limits(bool on) noexcept;  // Task 3's turn limits (ctrl_task.cpp)
+
+// Arm positions (arm_positions.us[] index; calibration 3 sets them, ctrl_trial3 uses them).
+enum : uint8_t { k_grip_retracted = 0, k_grip_gripped, k_lift_down, k_lift_neutral, k_lift_up };
 
 class ctrl_loop {
 public:
@@ -66,7 +70,7 @@ private:
 
     // ---- calibration 1: colour sensor (ctrl_calib.cpp)
     void calib_start() noexcept;
-    void calib_step(bool tapped1, bool tapped2, bool held) noexcept;
+    void calib_step(bool tapped1, bool tapped2, bool held, bool held1) noexcept;
     void calib_mode(uint8_t mode) noexcept;
     void calib_colour(bool tapped1) noexcept;
     void calib_line(bool tapped1) noexcept;
@@ -93,11 +97,35 @@ private:
     bool maze_sonar_fix(uint8_t id, float range_m, int max_cells, float& res_m) noexcept;
     void maze_front_guard() noexcept;          // driving: a front echo nearer than the leg's end wall pulls the end back
 
-    // ---- arm servo setup (ctrl_servo.cpp, not reachable)
-    void servo_start() noexcept;
-    void servo_step(bool minus, bool plus, bool held) noexcept;
-    void servo_prompt() noexcept;
-    void servo_release() noexcept;
+    // ---- task 3, Trial 3 (ctrl_trial3.cpp): step 1 = the line bench
+    void board_start() noexcept;
+    void board_step(bool tapped2, bool held) noexcept;
+    void board_end(const char* why) noexcept;
+    void board_move_done(bool ok) noexcept;   // from next_step
+    // A follow from here (line under the row). kind: 'j' to junctions, 'a' approach to a piece, 'd' a distance
+    // (junctions ignored), 'e' to the END square.
+    void board_follow(char kind) noexcept;
+    void board_run_op() noexcept;             // start the program's current op
+    bool board_op_needs_line() const noexcept;
+    void place_start() noexcept;
+    void board_read_line() noexcept;          // a new QTR read: steer + events
+    void board_junction(const perception::line_event& ev) noexcept;
+    bool board_phase() const noexcept;        // one of Task 3's phases
+    void pick_start(float edge_ahead_m) noexcept;  // stopped before the square: back off, turn, reverse in, grip
+    void pick_next() noexcept;                // the pickup's next step (a move / arm step done)
+    void pick_arm_step() noexcept;            // pick_arm phase: wait for the servos, then dwell
+
+    // ---- arm calibration (ctrl_servo.cpp): calibration 3
+    void arm_start() noexcept;
+    void arm_step(bool tapped1, bool tapped2, bool held1) noexcept;
+    void arm_mode(uint8_t mode) noexcept;
+    void arm_prompt() noexcept;
+    void arm_move(uint8_t pose) noexcept;
+    void arm_snap(uint8_t pose) noexcept;   // straight there, no glide (Task 3: let go of a placed piece)
+    void servo_release() noexcept;          // both servos soft (no pulses)
+    void servo_soft(bool lift) noexcept;    // one servo soft
+    void arm_servo_tick() noexcept;         // every tick: glide to the targets; soft unless the arm calibration drives
+    bool arm_at_target() const noexcept;
 
     // ---- actions (ctrl_trial1.cpp)
     void enter(bench_phase next, uint64_t now_us) noexcept;
@@ -234,12 +262,17 @@ private:
     // A pose correction for the next tick's estimator step (<= 4 mm: the estimator re-applies a clamped one).
     core::pose_correction corr_{};
     bool corr_pending_ = false;
-    // Button 1 taps seen; arm servo setup state (not reachable).
+    // Button 1 taps seen; arm calibration state.
     uint32_t btn1_taps_seen_ = 0u;
-    uint8_t servo_step_ = 0u;      // 0 centred, 1..k_servo_poses jogging that pose, above = all saved
-    uint16_t servo_grip_us_ = 0u;
-    uint16_t servo_lift_us_ = 0u;
-    uint16_t servo_saved_us_[k_servo_poses]{};
+    uint8_t arm_mode_ = 0u;        // 0 choosing, 1 set positions, 2 test
+    uint8_t arm_pick_ = 1u;        // mode 0: the one tap 1 starts
+    uint8_t arm_pose_ = 0u;        // mode 1: the position being set; mode 2: the last one moved to
+    uint8_t arm_seq_ = 0u;         // mode 2: test sequence step (0 = not running)
+    uint64_t arm_seq_us_ = 0ull;   // sequence: the last tick a servo was still moving
+    arm_positions arm_{};          // working copy (mode 1 edits it)
+    bool servo_on_[2]{};           // pulses going out: [0] grip, [1] lift
+    uint16_t servo_tgt_us_[2]{};   // where each servo is going
+    float servo_cur_us_[2]{};      // the pulse being sent (0 = never driven: the first command goes straight there)
 
     // The run.
     bench_phase ph_ = bench_phase::waiting;
@@ -278,6 +311,31 @@ private:
     bool rec_spin_after_ = false;  // the legs end where a full turn is clear: look around, then plan
     uint32_t rec_start_mm_[k_sonars]{};  // sonar ranges when a recovery leg started (the guard trips on getting closer)
     uint32_t nogo_seq_ = 0u;
+
+    // Task 3 line bench.
+    perception::line_calib ln_cal_{};
+    perception::line_position ln_pos_{};
+    perception::line_events ln_ev_{};
+    uint32_t ln_seq_ = 0u;        // last QTR read taken
+    bool ln_go_ = false;
+    bool ln_narrow_ = false;      // the last read: a narrow line under the row
+    float ln_off_m_ = 0.0f;       // its offset (+ = left)
+    uint8_t ln_jct_ = 0u;         // junctions seen
+    planning::board_op ops_[planning::k_board_ops_max]{};  // the board run (board_solver.h)
+    uint8_t op_n_ = 0u;
+    uint8_t op_i_ = 0u;           // current op (a jct op is used up at its junction)
+    char ln_kind_ = 'j';          // the running follow (board_follow)
+    bool ln_turn_op_ = false;     // line_turn is a turn op (at a cell edge's midpoint), not a junction turn
+    float half_w_m_ = 0.15f;      // grid, measured on the way
+    float depth_m_ = 0.40f;
+    char ln_next_ = 'X';          // X = no event yet; then L / R / B = turn after the stop, E = stand
+    uint8_t ln_search_ = 0u;      // line_turn: 0 the junction turn, 1..3 the sweep legs
+    bool ln_approach_next_ = false;  // the follow after this turn is an approach (lowercase route letter)
+    float ln_edge_d_ = 0.0f;      // square event: travel where the QTR row met the square edge
+    uint8_t pick_step_ = 0u;      // pickup step (pick_next)
+    float pick_edge_m_ = 0.0f;    // axle -> square edge ahead when the approach stopped
+    uint64_t pick_arm_us_ = 0ull; // pick_arm: when the servos reached their targets (0 = still moving)
+    bool arm_task_ = false;       // Task 3 drives the servos (arm_servo_tick keeps them on)
 };
 
 }  // namespace perabot::app

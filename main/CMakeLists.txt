@@ -9,6 +9,7 @@ idf_component_register(
     "ctrl/ctrl_servo.cpp"
     "ctrl/ctrl_calib.cpp"
     "ctrl/ctrl_trial2.cpp"
+    "ctrl/ctrl_trial3.cpp"
     "io/sensor_io_task.cpp"
     "io/imu_task.cpp"
     "io/lidar_task.cpp"
