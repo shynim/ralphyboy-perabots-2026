@@ -3,15 +3,15 @@
 
 LiDAR points (points.csv, tag 0 <= 0.8 m and 251 further, map frame) get their beam origin from the newest CTRL
 pose (path.csv) at the record's time, plus the LiDAR offset (geometry::lidar_pose x 7 mm). Side sonar samples
-(sonar.csv, L = 3, R = 4) get the sensor pose the same way. The maze lock (text.csv "lock rot ... x0 X y0 Y") gives
+(sonar.csv, L = 3, R = 4) get the sensor pose the same way; front (F = 0) echoes too, as F lines. The maze lock (text.csv "lock rot ... x0 X y0 Y") gives
 the start grid; points before it are left out.
-Output lines:  G x0 y0 pitch | B t ox oy hx hy | S t sx sy axis range echo
+Output lines:  G x0 y0 pitch | B t ox oy hx hy | S t sx sy axis range echo | F t sx sy axis range
 Usage: maze_beams.py <log dir> > beams.txt
 """
 import bisect, csv, math, re, sys
 
 LIDAR_X = 0.007
-SONARS = {3: (0.056, 0.050, math.pi / 2), 4: (0.056, -0.050, -math.pi / 2)}
+SONARS = {0: (0.095, 0.0, 0.0), 3: (0.056, 0.050, math.pi / 2), 4: (0.056, -0.050, -math.pi / 2)}
 BIAS = 0.010
 
 d = sys.argv[1]
@@ -56,6 +56,10 @@ for row in csv.DictReader(open(f'{d}/sonar.csv')):
     c, s = math.cos(p[2]), math.sin(p[2])
     echo = row['no_echo'] == '0'
     rng = float(row['range_m']) + BIAS if echo else 0.0
+    if sid == 0:
+        if echo:
+            out.append(f"F {t} {p[0] + c * sx0 - s * sy0:.4f} {p[1] + s * sx0 + c * sy0:.4f} {p[2] + syaw:.4f} {rng:.4f}")
+        continue
     out.append(f"S {t} {p[0] + c * sx0 - s * sy0:.4f} {p[1] + s * sx0 + c * sy0:.4f} {p[2] + syaw:.4f} {rng:.4f} "
                f"{1 if echo else 0}")
 out[1:] = sorted(out[1:], key=lambda l: int(l.split()[1]))

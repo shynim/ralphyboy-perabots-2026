@@ -89,6 +89,7 @@ private:
     void maze_move_done(bool ok) noexcept;    // from next_step
     void maze_sonar_fixes() noexcept;         // driving: pose corrections from the L / R / F sonars and known walls
     bool maze_sonar_fix(uint8_t id, float range_m, int max_cells, float& res_m) noexcept;
+    void maze_front_guard() noexcept;          // driving: a front echo nearer than the leg's end wall pulls the end back
 
     // ---- arm servo setup (ctrl_servo.cpp, not reachable)
     void servo_start() noexcept;
@@ -213,6 +214,16 @@ private:
     uint8_t maze_run_next_ = 1u;            // the first point not passed yet
     bool maze_pre_asked_ = false;           // PLAN asked about the leg's last cell (go on straight?)
     uint32_t maze_pre_seq_ = 0u;
+    bool maze_pre_look_ = false;            // it said look: ask again with each new maze view (seen on the way?)
+    uint32_t maze_pre_view_ = 0u;           // the maze view seq the last ask was made with
+    // Front-wall guard: the leg end it watches (cell, heading), its planned position, the last F ping, the shift logged.
+    int8_t maze_guard_c_ = -1;
+    int8_t maze_guard_r_ = 0;
+    uint8_t maze_guard_h_ = 0u;
+    float maze_guard_x_ = 0.0f;
+    float maze_guard_y_ = 0.0f;
+    uint32_t maze_guard_ms_ = 0u;
+    int16_t maze_guard_mm_ = 0;
     // A pose correction for the next tick's estimator step (<= 4 mm: the estimator re-applies a clamped one).
     core::pose_correction corr_{};
     bool corr_pending_ = false;

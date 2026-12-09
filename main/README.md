@@ -63,11 +63,14 @@ turn on.
   (a move or the exit route in the same direction, or out of the exit) adds the next cell to the path being followed
   (`update_path`, the timeout restarts). Cells passed print their `cell ...` line as the robot passes the centre.
   A 90 deg turn answer = a corner arc (radius 9 cm, tangent to both centrelines; the corner cell is booked where
-  the arc starts) instead of stop + turn + go. Task 2 limits (`use_maze_limits`, off again at the end / halt):
+  the arc starts) instead of stop + turn + go. A "look" answer to that early ask (an edge of the cell still unknown: every
+  look in 20261209_105232 came right after an arc, LiDAR votes are off while turning > 0.3 rad/s) = ask again with
+  each new maze view down to 3 cm before the centre (`k_maze_reask_min_m`, 9 Dec, not robot-run yet). Task 2 limits (`use_maze_limits`, off again at the end / halt):
   0.25 m/s, turns 1.5 rad/s (arcs ~0.13 m/s; 2 rad/s entered at 0.24 and swung, run 20261207_202019), corners
   followed up to 100 deg, 0.5 m/s^2 sideways, a turn ends within 1.5 deg (0.5 made it creep back and forth).
   Host sim of the arc (ideal motors): <= 13 mm off the line, axle >= 115 mm from the inner post (body <= 94 mm).
-  Evidence: LiDAR hits on the face or end of a measured perpendicular wall (+- 3 cm) are not wall votes for an edge
+  Front sonar (9 Dec): echoes give open votes only to the edges ahead in the robot's row with their face >= 6 cm
+  before the echo (not above 0.58 m); replays of 11 runs: 0 votes on a real wall. Evidence: LiDAR hits on the face or end of a measured perpendicular wall (+- 3 cm) are not wall votes for an edge
   meeting it (near the blind zone, wall-end hits land ~3 cm off and flipped an open doorway to unknown: a needless
   look, then a forced wall, and dead end (2,4) was missed in 202019; replays of 3 runs now 0 such flips).
   Host: `host_test/test_maze_explore.cpp [n] [n|w|o]` (narrow / 360 deg sight / whole maze known = the lower bound):
@@ -76,6 +79,9 @@ turn on.
   should hear (that segment's measured position ± half the wall thickness; F looks up to 2 open cells ahead). The
   leg's target is the cell centre between its real walls (one wall: half a cell from it). Within 4 cm: 30 % of the
   difference, ≤ 4 mm a ping. L + R together = keep both at their expected values (the user's "keep L and R equal").
+  Front-wall guard (9 Dec, not robot-run): a leg ending at a cell with a measured wall ahead; an F echo (2 agreeing,
+  on the edge's middle, last 30 cm) over 1.5 cm nearer than the pose says pulls the leg's end back by that (≤ 6 cm,
+  never further on): `front guard c,r: end -N mm`. For touches after long straights (pose long beyond the fix's gate).
 - Each arrival prints `cell c,r H lat L fwd F nN` (last side residual, + = the robot was left of its pose; last front
   residual; fixes in the leg). Button 1 tap = report (edge counts, the measured pitch, line positions and hits, an
   ASCII maze: `--`/`|` wall, blank open, `?` unknown, `()` the robot). Hold button 2 = end.

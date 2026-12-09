@@ -37,6 +37,9 @@ constexpr uint16_t k_sonar_w = 3u;
 constexpr float k_sonar_face_tol_m = 0.04f;
 constexpr float k_sonar_beyond_m = 0.06f;  // an echo this far past the face: the edge is open
 constexpr float k_sonar_listen_m = 0.55f;  // no echo means nothing within this (sonar_max_range_m 0.60)
+constexpr float k_front_beyond_m = 0.06f;  // front echo this far past an edge's face: that edge is open
+constexpr float k_front_max_echo_m = 0.58f;  // echoes near the listening limit (0.60) are not trusted (a false
+                                              // open vote on a wall in 1 of ~14700, run 20261207_204036)
 constexpr float k_half_t = config::geometry::maze_wall_thick_m * 0.5f;
 }  // namespace
 
@@ -333,6 +336,33 @@ void maze_evidence::add_side_ping(float sx, float sy, float axis_rad, float rang
         return;  // something nearer than the line (not centred?), or the line out of hearing: no vote
     }
     vote(e, wall, k_sonar_w, true);
+}
+
+void maze_evidence::add_front_ping(float sx, float sy, float axis_rad, float range_m) noexcept {
+    if (!(grid_.pitch_m > 0.0f) || range_m > k_front_max_echo_m) return;
+    const float ca = std::cos(axis_rad);
+    const float sa = std::sin(axis_rad);
+    const bool along_x = std::fabs(ca) >= std::fabs(sa);  // looking at vertical lines
+    const float dir = along_x ? ca : sa;
+    const float sgn = (dir > 0.0f) ? 1.0f : -1.0f;
+    const float s_axis = along_x ? sx : sy;
+    const float reach = range_m - k_front_beyond_m;  // <= 0.52 m: about 2 cells
+    const int n = along_x ? k_cols + 1 : k_rows + 1;
+    for (int step = 0; step < n; ++step) {  // the lines in the direction of travel, nearest first
+        const int k = (sgn > 0.0f) ? step : n - 1 - step;
+        const float line = along_x ? line_x(static_cast<uint8_t>(k)) : line_y(static_cast<uint8_t>(k));
+        const float dd = (line - s_axis) * sgn;
+        if (dd <= 0.0f) continue;
+        const float dist_line = dd / std::fmax(std::fabs(dir), 0.5f);
+        int seg = 0;
+        float f = 0.0f;
+        const bool in = along_x ? locate_y(sy + dist_line * sa, seg, f) : locate_x(sx + dist_line * ca, seg, f);
+        if (!in || f < k_mid_lo || f > k_mid_hi) return;  // off the row's middle: cannot tell which edge
+        counts& e = along_x ? v_[seg][k] : h_[k][seg];
+        const float face = std::fabs(seg_pos(e, line) - s_axis) - k_half_t;
+        if (face > reach) return;
+        vote(e, false, k_sonar_w, true);
+    }
 }
 
 // ---------------------------------------------------------------- states

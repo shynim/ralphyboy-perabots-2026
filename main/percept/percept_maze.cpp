@@ -2,7 +2,8 @@
 //  1. collect: k_mz_collect_us of LiDAR points within maze_lidar_max_m and the maze area (map frame, beam order) once
 //     the LiDAR is in its rpm band -> perception::fit_maze_grid about the robot (heading + grid). Up to 3 tries; then the nominal grid.
 //  2. CTRL turns the pose by the lock's rotation (s_maze_lock_mbox -> s_maze_applied); the evidence starts then, in
-//     the corrected frame, from every LiDAR beam and the L / R sonar pings (perception::maze_evidence).
+//     the corrected frame, from every LiDAR beam, the L / R sonar pings and F echoes (open votes only;
+//     perception::maze_evidence).
 //  3. Every second the cells go to the dashboard (record 48); a report (button 1) prints the lines and an ASCII maze.
 // LiDAR points: tag 0 up to maze_lidar_max_m (used), 251 further up to 3 m (shown only).
 #include <cmath>
@@ -19,6 +20,7 @@ constexpr uint8_t k_mz_lock_tries = 3u;
 constexpr uint64_t k_mz_cells_period_us = 1000000ull;
 constexpr float k_mz_show_m = 3.0f;
 constexpr float k_mz_axis_tol_rad = 10.0f * core::k_deg_to_rad;  // side sonars count only near a grid axis
+constexpr uint8_t k_sonar_front = 0u;
 constexpr uint8_t k_sonar_left = 3u;                              // geometry::sonar_poses order F FL FR L R
 constexpr uint8_t k_sonar_right = 4u;
 constexpr uint8_t k_mz_report_lines_per_tick = 2u;
@@ -330,12 +332,17 @@ void percept_maze_ping(uint64_t now_us, const sonar_ping& ping) {
     (void)now_us;
     if (s_mz != mz_state::voting) return;
     const core::sonar_sample& smp = ping.smp;
-    if (smp.sensor_id != k_sonar_left && smp.sensor_id != k_sonar_right) return;  // F: false echoes in corridors
+    const bool front = smp.sensor_id == k_sonar_front;
+    if (!front && smp.sensor_id != k_sonar_left && smp.sensor_id != k_sonar_right) return;
     if (smp.status != core::sample_status::ok && !smp.no_echo) return;
     // Near a grid axis only (the robot is square to the maze after the lock).
     const float q = core::wrap_angle_rad(ping.axis_rad - core::k_half_pi * std::round(ping.axis_rad / core::k_half_pi));
     if (std::fabs(q) > k_mz_axis_tol_rad) return;
     const bool echo = smp.status == core::sample_status::ok && !smp.no_echo;
+    if (front) {  // open votes only, from echoes (a wall-sized echo may be the next row's wall or a wall end)
+        if (echo) s_mz_ev.add_front_ping(ping.sx_m, ping.sy_m, ping.axis_rad, smp.range_m + tuning::maze_sonar_bias_m);
+        return;
+    }
     s_mz_ev.add_side_ping(ping.sx_m, ping.sy_m, ping.axis_rad, echo ? smp.range_m + tuning::maze_sonar_bias_m : 0.0f,
                           echo);
     ++s_mz_pings;

@@ -121,7 +121,10 @@ void ctrl_loop::maze_step(bool tapped1, bool tapped2, bool held) noexcept {
     if (ph_ == bench_phase::maze_drive || ph_ == bench_phase::maze_read || ph_ == bench_phase::maze_back) {
         maze_sonar_fixes();
     }
-    if (ph_ == bench_phase::maze_drive && maze_go_) maze_run_ahead();
+    if (ph_ == bench_phase::maze_drive && maze_go_) {
+        maze_front_guard();
+        maze_run_ahead();
+    }
     if (ph_ != bench_phase::maze || !maze_go_) return;
     if (maze_dwell_us_ != 0ull) {  // in a dead end: the read, then straight back to the cell it came from
         if (maze_col_pending_ &&
@@ -404,6 +407,8 @@ void ctrl_loop::maze_drive_to(int c, int r) noexcept {
     maze_run_n_ = 2u;
     maze_run_next_ = 1u;
     maze_pre_asked_ = false;
+    maze_pre_look_ = false;
+    maze_guard_c_ = -1;
     maze_lat_mm_ = 0;
     maze_fwd_mm_ = 0;
     maze_fixes_ = 0u;
@@ -416,7 +421,8 @@ void ctrl_loop::maze_drive_to(int c, int r) noexcept {
 // Driving a leg: book every cell centre passed on the way (not the last: maze_move_done does that one), and near
 // the last one ask PLAN what it would do there. Straight on (a move, or the route out, in the same direction; or out
 // through the exit) = the next cell is added to the leg; a 90 deg turn = a corner arc (radius k_maze_arc_r_m, tangent
-// to both centrelines: the robot never stops in that cell) then the next cell. Anything else: stop there and decide.
+// to both centrelines: the robot never stops in that cell) then the next cell. "Look": ask again with each new maze
+// view until k_maze_reask_min_m before the centre. Anything else: stop there and decide.
 void ctrl_loop::maze_run_ahead() noexcept {
     const uint64_t now_us = t_.now_us;
     while (maze_run_next_ + 1u < maze_run_n_) {  // points passed (each along its own heading)
@@ -445,6 +451,12 @@ void ctrl_loop::maze_run_ahead() noexcept {
     const uint8_t lh = maze_run_h_[last];
     const float la = axis_rad(lh);
     const float to_end = (maze_px_[last] - t_.pose.x_m) * std::cos(la) + (maze_py_[last] - t_.pose.y_m) * std::sin(la);
+    if (maze_pre_asked_ && maze_pre_seq_ == 0u) {
+        // Answered "look": an edge of that cell was unknown (often just after a corner arc, when LiDAR votes are
+        // off while turning). It is usually seen on the way in: ask again with each new view while it can go on.
+        if (!maze_pre_look_ || mv_.seq == maze_pre_view_ || to_end < k_maze_reask_min_m) return;
+        maze_pre_asked_ = false;
+    }
     if (!maze_pre_asked_) {
         if (to_end > k_maze_ask_ahead_m) return;
         maze_sync_model();
@@ -460,6 +472,8 @@ void ctrl_loop::maze_run_ahead() noexcept {
         maze_ask_new_run_ = false;
         maze_pre_asked_ = true;
         maze_pre_seq_ = maze_ask_seq_;
+        maze_pre_look_ = false;
+        maze_pre_view_ = mv_.seq;
         return;
     }
     if (maze_pre_seq_ == 0u) return;  // answered already (it said stop there)
@@ -468,6 +482,7 @@ void ctrl_loop::maze_run_ahead() noexcept {
     if (ans == nullptr || ans->seq != maze_pre_seq_) return;
     maze_pre_seq_ = 0u;
     const planning::explore_step& st = ans->step;
+    maze_pre_look_ = st.action == planning::explore_action::look;
     const int lc = maze_run_c_[last], lr = maze_run_r_[last];
     const bool at_exit = lc == geometry::maze_exit_col && lr == geometry::maze_exit_row;
     const bool done = st.action == planning::explore_action::done;
@@ -527,6 +542,7 @@ void ctrl_loop::maze_run_ahead() noexcept {
     }
     maze_nh_ = dir;
     maze_pre_asked_ = false;
+    maze_pre_look_ = false;
     s_prim.update_path(maze_px_, maze_py_, maze_run_n_);
     s_prim.restart_timeout(now_us);
 }
@@ -631,6 +647,70 @@ void ctrl_loop::maze_sonar_fixes() noexcept {
             // L further than expected = the robot was right of its pose; R further = left. + = left.
             maze_lat_mm_ = (id == 3u) ? static_cast<int16_t>(-res_mm) : res_mm;
         }
+    }
+}
+
+// Front-wall guard (9 Dec): the leg ends at a cell with a measured wall ahead. After a long straight the pose can be
+// a few cm long (beyond the pose fix's 4 cm gate, or faster than its 4 mm steps): the robot then touches that wall.
+// A front echo from that wall (on its middle, 2 agreeing) nearer than the pose says by over k_maze_guard_min_m pulls
+// the leg's end back by the difference (at most k_maze_guard_max_m; never further on; back to the plan when the
+// echoes agree again). The sonar is blind under ~3 cm: the last shift stays for the final cm. Nothing else changes.
+void ctrl_loop::maze_front_guard() noexcept {
+    const uint32_t ms = s_sonar_ms[0].load();
+    if (ms == maze_guard_ms_) return;
+    maze_guard_ms_ = ms;
+    if (maze_leaving_ || maze_run_n_ < 2u || mv_.seq == 0u) return;
+    const uint8_t last = static_cast<uint8_t>(maze_run_n_ - 1u);
+    const int lc = maze_run_c_[last], lr = maze_run_r_[last];
+    const uint8_t lh = maze_run_h_[last];
+    if (lc < 0) return;
+    if (lc != maze_guard_c_ || lr != maze_guard_r_ || lh != maze_guard_h_) {  // a new leg end: remember its plan
+        maze_guard_c_ = static_cast<int8_t>(lc);
+        maze_guard_r_ = static_cast<int8_t>(lr);
+        maze_guard_h_ = lh;
+        maze_guard_x_ = maze_px_[last];
+        maze_guard_y_ = maze_py_[last];
+        maze_guard_mm_ = 0;
+    }
+    if (mv_.edge(lc, lr, lh) != 2u) return;  // no measured wall ahead of the leg's end
+    const core::pose& p = t_.pose;
+    if (std::fabs(core::wrap_angle_rad(p.angle_rad - axis_rad(lh))) > k_maze_fix_axis_tol_rad ||
+        std::fabs(p.turn_rate_radps) > k_maze_fix_max_turn_radps) {
+        return;
+    }
+    const uint32_t mm = s_sonar_mm[0].load();
+    if (mm == 0u || s_sonar_streak[0].load() < 2u) return;
+    const float range = static_cast<float>(mm) * 0.001f + tuning::maze_sonar_bias_m;
+    const auto& sp = geometry::sonar_poses[0];
+    const float sx = p.x_m + std::cos(p.angle_rad) * sp.x_m - std::sin(p.angle_rad) * sp.y_m;
+    const float sy = p.y_m + std::sin(p.angle_rad) * sp.x_m + std::cos(p.angle_rad) * sp.y_m;
+    const bool ew = (lh == 0u || lh == 2u);
+    const float sgn = (lh == 0u || lh == 1u) ? 1.0f : -1.0f;
+    // Along the axis of travel: the face of that wall segment (its own measured position) and the sensor.
+    const float face = sgn * mv_.edge_pos(lc, lr, lh) - 0.5f * geometry::maze_wall_thick_m;
+    const float expected = face - sgn * (ew ? sx : sy);
+    if (expected < k_maze_fix_min_m || expected > k_maze_guard_range_m) return;
+    // The sensor on the middle of that edge (not a neighbour's wall on the same line, not a post).
+    const float f = ew ? (sy - mv_.ly_m[lr]) / (mv_.ly_m[lr + 1] - mv_.ly_m[lr])
+                       : (sx - mv_.lx_m[lc]) / (mv_.lx_m[lc + 1] - mv_.lx_m[lc]);
+    if (f < 0.2f || f > 0.8f) return;
+    const float delta = range - expected;  // < 0: the wall is nearer than the pose says
+    if (delta < -k_maze_guard_gate_m) return;  // not that wall (something nearer)
+    const float shift = (delta < -k_maze_guard_min_m) ? std::fmax(delta, -k_maze_guard_max_m) : 0.0f;
+    const float ux = (lh == 0u) ? 1.0f : (lh == 2u) ? -1.0f : 0.0f;
+    const float uy = (lh == 1u) ? 1.0f : (lh == 3u) ? -1.0f : 0.0f;
+    const float nx = maze_guard_x_ + shift * ux;
+    const float ny = maze_guard_y_ + shift * uy;
+    if (std::fabs(nx - maze_px_[last]) + std::fabs(ny - maze_py_[last]) < 0.002f) return;
+    maze_px_[last] = nx;
+    maze_py_[last] = ny;
+    s_prim.update_path(maze_px_, maze_py_, maze_run_n_);
+    const int16_t shift_mm = static_cast<int16_t>(std::lround(shift * 1000.0f));
+    if (shift_mm < maze_guard_mm_ - 9) {  // the first pull back, then each further cm
+        maze_guard_mm_ = shift_mm;
+        char line[48];
+        std::snprintf(line, sizeof(line), "front guard %d,%d: end %d mm", lc, lr, shift_mm);
+        (void)s_ch_ctrl.push_text(t_.now_us, line);
     }
 }
 

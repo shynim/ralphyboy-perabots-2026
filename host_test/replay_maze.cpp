@@ -1,6 +1,7 @@
 // Replays a robot run's LiDAR beams and side sonar pings (tools/maze_beams.py) through perception::maze_evidence and
 // compares the edges with the rulebook Figure 1 maze (the home maze, 7 Dec). Not an assert test: a debugging tool.
 //   replay_maze <beams.txt> [c r side]   the optional edge (side 0 E 1 N 2 W 3 S) prints its votes as they change.
+//   NOFRONT=1: leave out the front sonar echoes (F lines).
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -63,6 +64,7 @@ int main(int argc, char** argv) {
     char line[256];
     // FLIPS=1: print every edge that goes from known to unknown (or flips), with the time.
     const bool flips = std::getenv("FLIPS") != nullptr;
+    const bool front = std::getenv("NOFRONT") == nullptr;
     edge_vote last[k_rows][k_cols][2]{};
     while (std::fgets(line, sizeof(line), f) != nullptr) {
         if (std::sscanf(line, "%3s", kind) != 1) continue;
@@ -83,6 +85,13 @@ int main(int argc, char** argv) {
             const float q = a - 1.5707963f * std::round(a / 1.5707963f);
             if (std::fabs(q) > 0.1745f) continue;
             ev.add_side_ping(sx, sy, a, rng, echo != 0);
+        } else if (kind[0] == 'F') {
+            if (!front) continue;
+            float sx = 0, sy = 0, a = 0, rng = 0;
+            (void)std::sscanf(line, "F %llu %f %f %f %f", &t, &sx, &sy, &a, &rng);
+            const float q = a - 1.5707963f * std::round(a / 1.5707963f);
+            if (std::fabs(q) > 0.1745f) continue;
+            ev.add_front_ping(sx, sy, a, rng);
         }
         if (flips) {
             for (int r = 0; r < k_rows; ++r) {

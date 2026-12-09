@@ -198,6 +198,10 @@ inline constexpr float k_maze_exit_out_m = 0.30f;             // past the exit c
 // Straight runs: this far before the leg's last cell centre CTRL asks PLAN about that cell; "straight on" = the next
 // cell is added to the leg (no stop). The answer takes ~20-60 ms; the follower slows only in the last few cm.
 inline constexpr float k_maze_ask_ahead_m = 0.18f;  // + the arc radius before a corner (the ask must come before it)
+// After a "look" answer: asked again with each new maze view (100 ms) down to this far before the centre (a straight
+// answer still goes on from 1 cm; a corner needs its arc start ahead). The edge is usually seen 0.5-0.8 s after the
+// first ask, the centre reached ~1.4 s after it (run 20261209_105232).
+inline constexpr float k_maze_reask_min_m = 0.03f;
 // Sonar pose fixes against known walls (L / R = centring, F = the front-wall reset): an echo within k_maze_fix_gate_m
 // of the distance the wall's measured line gives moves the pose by k_maze_fix_gain of the difference, at most
 // k_maze_fix_max_m per ping (pose_estimator clamps a step to 5 mm and would re-apply a clamped one).
@@ -208,6 +212,14 @@ inline constexpr float k_maze_fix_min_m = 0.03f;   // HC-SR04 is unreliable clos
 inline constexpr float k_maze_fix_max_range_m = 0.45f;
 inline constexpr float k_maze_fix_axis_tol_rad = 10.0f * core::k_deg_to_rad;
 inline constexpr float k_maze_fix_max_turn_radps = 0.3f;
+// Front-wall guard (ctrl_loop::maze_front_guard): the wall ahead of the leg's end heard over k_maze_guard_min_m
+// nearer than the pose says pulls the end back by that much, at most k_maze_guard_max_m (a stop up to 6 cm off the
+// centre still turns clear of the walls). Echoes over k_maze_guard_gate_m nearer are something else; only the last
+// k_maze_guard_range_m (about a cell) before the wall counts.
+inline constexpr float k_maze_guard_min_m = 0.015f;
+inline constexpr float k_maze_guard_max_m = 0.06f;
+inline constexpr float k_maze_guard_gate_m = 0.08f;
+inline constexpr float k_maze_guard_range_m = 0.30f;
 
 // Wheel travel per encoder count.
 inline constexpr float k_m_per_count_l = core::k_pi * geometry::wheel_diameter_left_m / geometry::encoder_cpr_left;

@@ -33,6 +33,9 @@ enum class edge_vote : uint8_t { unknown = 0, open = 1, wall = 2 };
 //    line +-6 cm), on the edge's middle, before its hit and within maze_lidar_open_max_m: +1 open. A wall a few cm
 //    off its line can never be called open. A beam without a return says nothing (it may go over a wall).
 //  - Side sonar (L / R, robot near an axis): echo at the edge's face = wall; echo well beyond it, or none = open.
+//  - Front sonar (F, robot near an axis, 9 Dec): an echo is the nearest face within +-42 deg, so every edge in the
+//    robot's own row/column ahead of it with its face well before the echo is open. Open votes only: an echo at an
+//    edge's face may come from a wall in the next row on the same line (or a wall end), and no echo can be a miss.
 // Only trusted states (user, 7 Dec): a wall needs k_wall_votes, at least one of them close (far hits smear at
 // corner posts: 1 deg = 1.3 cm at 0.75 m, a false wall on the robot 7 Dec), and open votes <= 1/4 of them; open needs
 // k_open_votes and wall votes <= 1/8; otherwise unknown. Close votes (<= 40 cm, and sonar) count 3x and wear the
@@ -69,6 +72,9 @@ public:
     // checks), echo range already corrected (maze_sonar_bias_m), or no echo (echo = false). Pings off the middle
     // of an edge (near a post) are ignored.
     void add_side_ping(float sx, float sy, float axis_rad, float range_m, bool echo) noexcept;
+    // One front sonar echo (range corrected as above): open votes for the edges ahead whose face is well before it,
+    // up to the first one the axis meets off its middle.
+    void add_front_ping(float sx, float sy, float axis_rad, float range_m) noexcept;
 
     // Edges by cell and side: side 0 east, 1 north, 2 west, 3 south (planning::heading4 order).
     edge_vote state(uint8_t c, uint8_t r, uint8_t side) const noexcept;
