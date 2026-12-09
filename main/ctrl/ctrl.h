@@ -58,13 +58,13 @@ private:
 
     // ---- Trial 1 (ctrl_trial1.cpp)
     void sequence() noexcept;
-    void task_select(bool tapped, bool held, bool spinning_up) noexcept;
+    void task_select(bool tapped1, bool tapped2, bool held1, bool held, bool spinning_up) noexcept;
     void start_run() noexcept;
     void run_phases() noexcept;
     void take_plans() noexcept;
     void next_step() noexcept;
 
-    // ---- task 4: colour sensor bench (ctrl_calib.cpp)
+    // ---- calibration 1: colour sensor (ctrl_calib.cpp)
     void calib_start() noexcept;
     void calib_step(bool tapped1, bool tapped2, bool held) noexcept;
     void calib_mode(uint8_t mode) noexcept;
@@ -89,7 +89,6 @@ private:
     void maze_move_done(bool ok) noexcept;    // from next_step
     void maze_sonar_fixes() noexcept;         // driving: pose corrections from the L / R / F sonars and known walls
     bool maze_sonar_fix(uint8_t id, float range_m, int max_cells, float& res_m) noexcept;
-    void sonar_report() noexcept;
 
     // ---- arm servo setup (ctrl_servo.cpp, not reachable)
     void servo_start() noexcept;
@@ -133,16 +132,16 @@ private:
     float prev_yaw_rad_ = 0.0f;
     uint32_t pose_seq_ = 0u;
 
-    // Task select (button 2).
+    // Select while idle: button 2 taps = task, hold = start it; button 1 taps = calibration, hold = enter it.
     uint8_t task_sel_ = 0u;            // 0 none (power-on), 1..3 picked by button 2 taps
+    uint8_t calib_sel_ = 0u;           // 0 none, 1 = colour
     uint32_t taps_seen_ = 0u;
     uint32_t holds_seen_ = 0u;
+    uint32_t holds1_seen_ = 0u;
     uint64_t spinup_since_us_ = 0ull;  // task 1 confirmed, waiting for the LiDAR rpm
 
-    // Calibration bench (task 4): mode 0 = maze look, 1 = colour trace, 2 = colour calibration, 3 = colour test;
-    // the sonar report being collected.
-    static constexpr uint8_t k_calib_keep = 24u;
-    uint8_t calib_mode_ = 0u;
+    // Colour calibration: mode 1 = trace, 2 = calibration, 3 = test.
+    uint8_t calib_mode_ = 1u;
     // Colour calibration: the surface being taken (tile_ref order), its reads so far, the signatures.
     static constexpr uint8_t k_calib_col_reads = 3u;
     uint8_t calib_col_ref_ = 0u;
@@ -217,12 +216,6 @@ private:
     // A pose correction for the next tick's estimator step (<= 4 mm: the estimator re-applies a clamped one).
     core::pose_correction corr_{};
     bool corr_pending_ = false;
-    uint64_t calib_sonar_until_us_ = 0ull;  // 0 = no sonar report running
-    uint32_t calib_sonar_ms_[k_sonars]{};
-    uint16_t calib_sonar_mm_[k_sonars][k_calib_keep]{};
-    uint8_t calib_sonar_n_[k_sonars]{};
-    uint8_t calib_sonar_miss_[k_sonars]{};
-
     // Button 1 taps seen; arm servo setup state (not reachable).
     uint32_t btn1_taps_seen_ = 0u;
     uint8_t servo_step_ = 0u;      // 0 centred, 1..k_servo_poses jogging that pose, above = all saved

@@ -1,55 +1,23 @@
-// The WS2812 chain (driven from TELEM): self-test frames, one-shot setup animations and the run state on index 0.
-#include <cmath>
-
+// The WS2812 chain (driven from TELEM): one-shot setup animations and the run state on index 0.
 #include "leds.h"
 
 namespace perabot::app {
 
-namespace {
-hal::rgb8 scale(hal::rgb8 c, float f) {
-    auto k = [&](uint8_t v) { return static_cast<uint8_t>(std::lround(static_cast<float>(v) * f)); };
-    return hal::rgb8{k(c.r), k(c.g), k(c.b)};
-}
-}  // namespace
-
-// The self-test frame at time t into it; false once it is over.
-bool led_test_frame(uint64_t t, hal::rgb8* px) {
-    const hal::rgb8 r{k_led_max, 0, 0}, g{0, k_led_max, 0}, b{0, 0, k_led_max}, w{k_led_max, k_led_max, k_led_max};
-    if (t < 3000000ull) {  // which is which: index 0 red, 1 green, 2 blue
-        px[0] = r;
-        px[1] = g;
-        px[2] = b;
-        return true;
-    }
-    t -= 3000000ull;
-    const hal::rgb8 seq[4] = {r, g, b, w};
-    if (t < 4u * 600000ull) {  // each colour on every LED (a dead colour channel shows here)
-        for (size_t i = 0u; i < k_leds; ++i) px[i] = seq[t / 600000ull];
-        return true;
-    }
-    t -= 4u * 600000ull;
-    if (t < 1500000ull) {  // white ramp up and down: smooth = the timing is right
-        const float f = 1.0f - std::fabs(static_cast<float>(t) / 750000.0f - 1.0f);
-        for (size_t i = 0u; i < k_leds; ++i) px[i] = scale(w, f);
-        return true;
-    }
-    return false;
-}
-
 // One-shot animation frame on index 0, t after the event; false once it is over.
-//  task 1/2/3/4: one 300 ms blink red / green / blue / magenta; confirm: two quick white blinks; refused: three quick red.
+//  task 1/2/3, calibration: one 300 ms blink red / green / blue / cyan;
+//  confirm: two quick white blinks; refused: three quick red.
 bool led_event_frame(led_event e, uint64_t t, hal::rgb8& px) {
     const hal::rgb8 off{0, 0, 0};
     switch (e) {
         case led_event::task1:
         case led_event::task2:
         case led_event::task3:
-        case led_event::task4: {
+        case led_event::calib: {
             if (t >= 300000ull) return false;
             px = (e == led_event::task1) ? hal::rgb8{k_led_max, 0, 0}
                  : (e == led_event::task2) ? hal::rgb8{0, k_led_max, 0}
                  : (e == led_event::task3) ? hal::rgb8{0, 0, k_led_max}
-                 : hal::rgb8{k_led_max, 0, k_led_max};
+                 : hal::rgb8{0, k_led_max, k_led_max};
             return true;
         }
         case led_event::confirm:

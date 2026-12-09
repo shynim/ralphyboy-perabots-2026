@@ -52,10 +52,11 @@ inline constexpr uint64_t k_btn2_tap_max_us = 600000ull;     // released sooner 
 inline constexpr uint64_t k_btn2_hold_us = 1000000ull;       // held this long = confirm
 inline constexpr uint64_t k_spinup_min_us = 1500000ull;      // LiDAR motor on -> at least this before the run starts
 inline constexpr uint64_t k_spinup_timeout_us = 10000000ull; // rpm still out of band: give up, back to idle
-inline constexpr uint8_t k_task_count = 4u;                  // button 2 taps cycle 1..4: the 3 trials + calibration
-// Task 4 = calibration (ctrl_calib.cpp: the colour sensor, Trial 2 step 1). The arm servo setup (ctrl_servo.cpp) is
-// kept but NOT reachable (user, 7 Dec): call servo_start() from task_select to bring it back.
-// Task 4, arm servo setup (MG90S): pulse widths, 1500 us = 90 deg.
+inline constexpr uint8_t k_task_count = 3u;                  // button 2 taps cycle 1..3: the 3 trials
+inline constexpr uint8_t k_calib_count = 1u;                 // button 1 taps cycle these: 1 = colour (ctrl_calib.cpp)
+// The arm servo setup (ctrl_servo.cpp) is kept but NOT reachable (user, 7 Dec): call servo_start() from task_select
+// to bring it back.
+// Arm servo setup (MG90S): pulse widths, 1500 us = 90 deg.
 inline constexpr uint8_t k_servo_poses = 5u;                 // grip retracted / gripped, lift down / neutral / up
 inline constexpr uint16_t k_servo_centre_us = 1500u;
 inline constexpr uint16_t k_servo_min_us = 600u;             // jog limits, inside the servo's own range
@@ -162,9 +163,13 @@ inline constexpr float k_sonar_stop_min_remaining_m = 0.15f;  // not at the very
 inline constexpr size_t k_trail_n = 64u;                  // CTRL's own track, a point every 2 cm (backing up follows it)
 inline constexpr float k_trail_step_m = 0.02f;
 inline constexpr float k_back_max_m = 0.15f;
-inline constexpr size_t k_max_nogo = 6u;                  // no-go marks where the robot got stuck
+inline constexpr size_t k_max_nogo = 12u;                 // no-go marks where the robot got stuck (kept for the run)
 inline constexpr float k_nogo_ahead_m = 0.13f;            // ... this far ahead of it
 inline constexpr float k_nogo_radius_m = 0.04f;
+// A plan whose sharp corner has too little room to turn: that corner is blocked for A* and it searches again, up to
+// this many times per margin level (A* and the turn check agree before CTRL gets a path).
+inline constexpr size_t k_max_turn_blocks = 6u;
+inline constexpr float k_turn_block_radius_m = 0.04f;
 inline constexpr size_t k_max_trusted = 16u;              // completed cubes kept for the run
 inline constexpr uint16_t k_escape_points = 400u;
 

@@ -95,6 +95,7 @@ void ctrl_loop::init() noexcept {
     win_.window_start_us = s_clock.now_us();
     taps_seen_ = s_btn2_taps.load();
     holds_seen_ = s_btn2_holds.load();
+    holds1_seen_ = s_btn1_holds.load();
     btn1_taps_seen_ = s_btn1_taps.load();
     s_pi_left.set_gains(wheel_gains());
     s_pi_right.set_gains(wheel_gains());

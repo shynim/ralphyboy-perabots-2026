@@ -1,4 +1,4 @@
-// Task 4: arm servo setup (see main/README.md). The only code that pulses the servos.
+// Arm servo setup, not reachable (see main/README.md). The only code that pulses the servos.
 //   centre: both at 90 deg and holding, to fit the horns with the mechanisms about half way. Hold button 2 = go on.
 //   jog:    one position at a time: button 1 tap = shorter pulse, button 2 tap = longer, hold button 2 = save.
 // After the last position a hold ends the task and the pulses stop. ABORT stops them at once.

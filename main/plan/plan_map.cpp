@@ -24,6 +24,9 @@ size_t s_n_trusted = 0u;
 float s_nogo_x[k_max_nogo];                     // PLAN only: where the robot got stuck (oldest first)
 float s_nogo_y[k_max_nogo];
 size_t s_n_nogo = 0u;
+float s_tblock_x[k_max_turn_blocks];           // PLAN only: corners too tight to turn at (one make_plan call)
+float s_tblock_y[k_max_turn_blocks];
+size_t s_n_tblock = 0u;
 uint8_t s_relax = 0u;                           // PLAN only: plans failed in a row (0..2) -> smaller margins
 uint8_t s_plan_relax = 0u;                      // PLAN only: the level the current plan was made with
 float s_esc_x[k_escape_points];                 // PLAN only: obstacle points for plan_escape
@@ -134,23 +137,27 @@ float turn_clearance_m(float x, float y) {
     return d;
 }
 
-// The no-go marks into the completed map (as cell_unconfirmed: obstacles to A*, not cubes). Not in s_cubes_p: they
-// are not physical, so turn checks ignore them.
-void stamp_nogo(core::map_snapshot& m) {
-    for (size_t k = 0u; k < s_n_nogo; ++k) {
-        for (int r = 0; r < m.rows; ++r) {
-            const float y = m.origin_y_m + (static_cast<float>(r) + 0.5f) * m.cell_size_m;
-            if (std::fabs(y - s_nogo_y[k]) > k_nogo_radius_m) continue;
-            for (int c = 0; c < m.cols; ++c) {
-                const float x = m.origin_x_m + (static_cast<float>(c) + 0.5f) * m.cell_size_m;
-                uint8_t& cell = m.grid[static_cast<size_t>(r) * m.cols + c];
-                if (std::hypot(x - s_nogo_x[k], y - s_nogo_y[k]) <= k_nogo_radius_m &&
-                    cell != static_cast<uint8_t>(perception::cell_state::cell_occupied)) {
-                    cell = static_cast<uint8_t>(perception::cell_state::cell_unconfirmed);
-                }
+namespace {
+void stamp_disc(core::map_snapshot& m, float cx, float cy, float rad) {
+    for (int r = 0; r < m.rows; ++r) {
+        const float y = m.origin_y_m + (static_cast<float>(r) + 0.5f) * m.cell_size_m;
+        if (std::fabs(y - cy) > rad) continue;
+        for (int c = 0; c < m.cols; ++c) {
+            const float x = m.origin_x_m + (static_cast<float>(c) + 0.5f) * m.cell_size_m;
+            uint8_t& cell = m.grid[static_cast<size_t>(r) * m.cols + c];
+            if (std::hypot(x - cx, y - cy) <= rad && cell != static_cast<uint8_t>(perception::cell_state::cell_occupied)) {
+                cell = static_cast<uint8_t>(perception::cell_state::cell_unconfirmed);
             }
         }
     }
+}
+}  // namespace
+
+// The no-go marks and the turn blocks into the completed map (as cell_unconfirmed: obstacles to A*, not cubes). Not
+// in s_cubes_p: they are not physical, so turn checks ignore them.
+void stamp_nogo(core::map_snapshot& m) {
+    for (size_t k = 0u; k < s_n_nogo; ++k) stamp_disc(m, s_nogo_x[k], s_nogo_y[k], k_nogo_radius_m);
+    for (size_t k = 0u; k < s_n_tblock; ++k) stamp_disc(m, s_tblock_x[k], s_tblock_y[k], k_turn_block_radius_m);
 }
 
 void drop_oldest_nogo() {

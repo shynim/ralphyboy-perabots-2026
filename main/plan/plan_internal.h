@@ -30,6 +30,9 @@ extern size_t s_n_trusted;
 extern float s_nogo_x[k_max_nogo];       // where the robot got stuck (oldest first)
 extern float s_nogo_y[k_max_nogo];
 extern size_t s_n_nogo;
+extern float s_tblock_x[k_max_turn_blocks];  // corners too tight to turn at, this make_plan call only
+extern float s_tblock_y[k_max_turn_blocks];
+extern size_t s_n_tblock;
 extern uint8_t s_relax;                  // margin level being tried (0..2), make_plan tries all
 extern uint8_t s_plan_relax;             // the level the current plan was made with
 extern float s_esc_x[k_escape_points];   // obstacle points for plan_escape
@@ -50,7 +53,7 @@ void send_map(uint64_t now_us, const core::map_snapshot& snap);
 void complete(const core::map_snapshot& snap, const core::pose& robot);
 // Room for a turn on the spot at (x, y): mapped cubes (after complete) and the field's walls.
 float turn_clearance_m(float x, float y);
-// The no-go marks into the completed map (as cell_unconfirmed).
+// The no-go marks and the turn blocks into the completed map (as cell_unconfirmed).
 void stamp_nogo(core::map_snapshot& m);
 void drop_oldest_nogo();
 // A way to a spot where a full turn is clear (completed map + fresh agreeing sonar echoes).

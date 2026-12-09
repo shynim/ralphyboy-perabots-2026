@@ -13,7 +13,7 @@ All code is in `namespace perabot::app`. Each file includes only `common/app.h`.
 | `common/board.cpp` | HAL and driver objects, `init_hardware`. |
 | `ctrl/ctrl.h` | `ctrl_loop` class: CTRL state (members) and the order of the loop stages. |
 | `ctrl/ctrl_task.cpp` | The 5 ms loop: sense, abort, sequence, plans, primitive, sonar watch, wheels and motors, next step, telemetry. Also gains and primitive config. |
-| `ctrl/ctrl_servo.cpp` | **Not reachable** (7 Dec: only tasks 1-3 on button 2; `k_task_count` = 4 brings it back). Was task 4, **arm servo setup** (the only code that pulses the servos): both centred at 1500 us to fit the horns, then hold button 2 and set 5 positions (grip retracted, gripped; lift down, neutral, up): button 1 tap = -30 us, button 2 tap = +30 us, hold button 2 = save. Values are printed as TELEM text; a last hold ends it (pulses off). LED magenta. |
+| `ctrl/ctrl_servo.cpp` | **Not reachable** (7 Dec: only tasks 1-3 on button 2; call `servo_start()` from `task_select` to bring it back). Was task 4, **arm servo setup** (the only code that pulses the servos): both centred at 1500 us to fit the horns, then hold button 2 and set 5 positions (grip retracted, gripped; lift down, neutral, up): button 1 tap = -30 us, button 2 tap = +30 us, hold button 2 = save. Values are printed as TELEM text; a last hold ends it (pulses off). LED magenta. |
 | `ctrl/ctrl_trial1.cpp` | **Trial 1 logic**: task select (button 2), start of a run, phases, taking plans, recovery, the next move when one finishes, the robot's track. |
 | `io/sensor_io_task.cpp` | I2C owner: direction handshake, STBY, sonars → filter → PERCEPT / CTRL / START fix, buttons. |
 | `io/imu_task.cpp`, `io/lidar_task.cpp` | Sensor tasks. The LiDAR motor runs only while `s_lidar_on` is set. |
@@ -80,10 +80,9 @@ turn on.
   residual; fixes in the leg). Button 1 tap = report (edge counts, the measured pitch, line positions and hits, an
   ASCII maze: `--`/`|` wall, blank open, `?` unknown, `()` the robot). Hold button 2 = end.
 
-**Task 4 = calibration bench** (`ctrl/ctrl_calib.cpp`, LED cyan): button 2 tap = next mode, button 1 tap = go, hold
-button 2 = end. Mode 0 *maze look* (Trial 2 step 2): LiDAR + sonars on, robot still, every LiDAR point up to 3 m on the
-dashboard, button 1 = 3 s report (`son ...` each sonar vs the corridor placement, `lid ...` LiDAR ahead / left / behind /
-right). Mode 1 *colour trace* (step 1a): LED index 2 off R off G off B off W, `col ...` / `cr ...` lines.
+**Calibration 1 = colour** (`ctrl/ctrl_calib.cpp`, LED cyan): idle, button 1 taps cycle the calibrations (cyan blink), hold button 1
+enters. Inside: button 2 tap = next mode, button 1 tap = go, hold button 2 = end. Mode 1 (on entry) *colour trace*: LED
+index 2 off R off G off B off W, `col ...` / `cr ...` lines.
 Mode 2 *colour calibration* (index 0 = the surface to take: white floor, blue, green, red marker): tap 1 = 3 reads
 (keep still), `cal ...` lines, saved to NVS at once (TELEM; loaded at boot), then the next surface; with all 4
 `sep FB 10 FG ...` every pair in % + `colour sep ok` / `LOW` (< 8). Mode 3 *colour test*: reads one after another,
@@ -98,7 +97,7 @@ two agree (margin >= 4 %; 3 reads, 4 s at most): `t c,r#n ...`, then
 `read c,r: blue|green|red|none|unknown`; blue / green go into the clues and record 48 (tile 1 / 2).
 SENSOR_IO owns the LED chain (TELEM picks LEDs 0/1 in `s_led_px`).
 
-**Setup.** At power-on nothing runs. On button 2 (B7), a tap picks the task (1 → 2 → 3; LED index 0 blinks red / green / blue) and a 1 s hold confirms it. For task 1, the LiDAR spins up and the run starts once its rpm is in band.
+**Setup.** At power-on nothing runs. On button 2 (B7), a tap picks the task (1 → 2 → 3; LED index 0 blinks red / green / blue); button 1 (B6) taps cycle the calibrations (cyan blink). A 1 s hold on button 2 starts the task, on button 1 enters the calibration. For task 1, the LiDAR spins up and the run starts once its rpm is in band.
 
 **Placing the robot:** centred in START (or slightly right), facing straight along the field (+y). That is the guess pose until the fix.
 
@@ -120,7 +119,7 @@ SENSOR_IO owns the LED chain (TELEM picks LEDs 0/1 in `s_led_px`).
 **Trial 1 frame:** origin at the START square's outer corner. x runs across the field (the door is in the x = 1.22 wall); y runs along it (2.44 m).
 
 ## Trial 1 status notes (moved from CLAUDE.md 9 Dec)
-- Power-on: nothing runs (LiDAR motor off via `set_motor_enabled(false)`, sonars silent, LEDs off). Button 2 tap (< 0.6 s) cycles task 1 -> 2 -> 3, LED index 0 blinks red / green / blue; hold 1 s = confirm (double white blink, 3 red = refused). Task 1: LiDAR on, the run starts when rpm is in band (>= 1.5 s, gives up after 10 s); tasks 2/3 only confirm (not written). Done / halted -> LiDAR + sonars off. During a run index 0 shows the phase colour. Button 1: short = LED self-test, held 3 s while idle = boot the other OTA slot. **Works on the robot (6 Dec, f1286dc). Next: button 1 + LED index 1 (user will specify).**
+- Power-on: nothing runs (LiDAR motor off via `set_motor_enabled(false)`, sonars silent, LEDs off). Button 2 tap (< 0.6 s) cycles task 1 -> 2 -> 3, LED index 0 blinks red / green / blue; hold 1 s = confirm (double white blink, 3 red = refused). Task 1: LiDAR on, the run starts when rpm is in band (>= 1.5 s, gives up after 10 s); tasks 2/3 only confirm (not written). Done / halted -> LiDAR + sonars off. During a run index 0 shows the phase colour. Button 1: tap = next calibration, hold 1 s = enter it; both buttons held 3 s while idle = boot the other OTA slot. **Works on the robot (6 Dec, f1286dc). Next: button 1 + LED index 1 (user will specify).**
 - **Trial 1 v2 (6 Dec, best so far; start fix works on the robot, margin / explore / probe changes not yet run):** robot placed centred in START facing +y.
   2 s rest -> exit arc (6 cm, 60 deg right arc r 0.30, 4 cm; no spin inside START: walls are in the LiDAR blind zone)
   -> fix spin collecting LiDAR points (guess frame) -> PLAN `fit_start_walls` on the left + bottom walls' face-on
@@ -129,8 +128,8 @@ SENSOR_IO owns the LED chain (TELEM picks LEDs 0/1 in `s_led_px`).
   + scan +-50 deg (a placed sonar point is an obstacle at once; no-go marks go where the sonar heard the echo; a
   guard stop during a probe sweep marks the echo too). No cube completion: map copy + no-go stamps -> inflate 7 cm (2.5 cm cells: 7 = 6 cm, 8 = 9 cm; 5 cm < half width) -> A* (unknown +5 % only: explore) -> `smooth_path`.
   Dashboard (fw-sync): red mapped points, grey far points, cyan placed sonar, yellow no-cross outline, path.
-- Never stop: failures -> phase recover (stand, `plan_escape`, legs, replan); probe stops leave a no-go disc; a failed plan retries at once with turn room 95 then 90 mm (margin stays 7 cm); path > 45 deg off the nose -> aim phase; 2 failed plans -> scan +-45 deg, 3+ -> 360. Only ABORT, dir fault or no LiDAR points halt. Speeds: path 0.12 m/s, turns 0.6 rad/s, front sonars slow it below 0.35 m (rate limited, no stutter).
-- Phases (telemetry numbers): waiting 0 rest 1 localise 2 locating 3 map 4 exit 5 look 6 spin 7 plan 8 drive 9 door 10 settle 11 done 12 halted 13 recover 14 aim 15 scan 16 servo 17. Button 2 selects tasks 1-3 only; the arm servo setup (MG90S on 5 V, `ctrl/ctrl_servo.cpp`, was task 4) is kept in the code but not reachable (`k_task_count` 3); lift up blocks the LiDAR, so rest at neutral; positions measured 7 Dec: `tuning.h` `servo_*_us`; no arm driver yet. Sensor calibrations A/B were removed from the firmware 7 Dec (in git up to 4f5e46c; `tools/*_trust.py` kept).
+- Never stop: failures -> phase recover (stand, `plan_escape`, legs, replan); probe stops leave a no-go disc; a failed plan retries at once with turn room 95 then 90 mm (margin stays 7 cm); at each level a corner too tight to turn at is blocked and A* searches again, up to 6 times (`too tight at x,y: other way`, 9 Dec); no-go marks are kept for the whole run (12), never dropped to find a path; path > 45 deg off the nose -> aim phase; 2 failed plans -> scan +-45 deg, 3+ -> 360. Only ABORT, dir fault or no LiDAR points halt. Speeds: path 0.12 m/s, turns 0.6 rad/s, front sonars slow it below 0.35 m (rate limited, no stutter).
+- Phases (telemetry numbers): waiting 0 rest 1 localise 2 locating 3 map 4 exit 5 look 6 spin 7 plan 8 drive 9 door 10 settle 11 done 12 halted 13 recover 14 aim 15 scan 16 servo 17. Button 2 selects tasks 1-3 only; the arm servo setup (MG90S on 5 V, `ctrl/ctrl_servo.cpp`, was task 4) is kept in the code but not reachable (`k_task_count` 3, no path calls it); lift up blocks the LiDAR, so rest at neutral; positions measured 7 Dec: `tuning.h` `servo_*_us`; no arm driver yet. Sensor calibrations A/B were removed from the firmware 7 Dec (in git up to 4f5e46c; `tools/*_trust.py` kept).
 - Last v2 floor run 20261207_140213: goal reached (end 2.6 mm), 113 s, 7 replans, 1 recovery. Task 1 TODO: faster A* (replans
   up to 0.77 s), less sonar slow-down (0.052 m/s mean), faster start spin, longer LiDAR range, sturdier sonar driving.
 - Last v1 floor run 20261206_100150: goal reached (end -0.3, -1.2 mm), 7 replans, 1 recovery.

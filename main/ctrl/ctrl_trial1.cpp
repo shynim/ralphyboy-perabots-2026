@@ -260,8 +260,8 @@ size_t ctrl_loop::take_path(const plan_msg& pm) noexcept {
 
 // ---------------------------------------------------------------- sequence
 
-// Button 2: taps pick the task (1 -> 2 -> 3 -> 1, blink red / green / blue), a 1 s hold confirms it (double white
-// blink). Task 1 then spins the LiDAR up and starts once its rpm is in band. While a run is on: its phases.
+// Idle: button 2 taps cycle the task (1 -> 2 -> 3 -> 1, blink red / green / blue), a 1 s hold on button 2 starts it;
+// button 1 taps cycle the calibration (blink cyan), a 1 s hold on button 1 enters it (double white blink). Task 1 then spins the LiDAR up and starts once its rpm is in band. While a run is on: its phases.
 void ctrl_loop::sequence() noexcept {
     const uint32_t taps = s_btn2_taps.load();
     const uint32_t holds = s_btn2_holds.load();
@@ -269,9 +269,12 @@ void ctrl_loop::sequence() noexcept {
     const bool held = holds != holds_seen_;
     taps_seen_ = taps;
     const uint32_t taps1 = s_btn1_taps.load();
-    const bool tapped1 = taps1 != btn1_taps_seen_;  // used by the calibration bench (task 4)
+    const bool tapped1 = taps1 != btn1_taps_seen_;
     btn1_taps_seen_ = taps1;
     holds_seen_ = holds;
+    const uint32_t holds1 = s_btn1_holds.load();
+    const bool held1 = holds1 != holds1_seen_;  // button 1 held: enter the picked calibration (idle only)
+    holds1_seen_ = holds1;
     const bool idle = ph_ == bench_phase::waiting || ph_ == bench_phase::done || ph_ == bench_phase::halted;
     const bool spinning_up = spinup_since_us_ != 0ull;
     s_ota_allow.store(idle && !spinning_up && !tapped && !held);
@@ -287,31 +290,41 @@ void ctrl_loop::sequence() noexcept {
                ph_ == bench_phase::maze_read || ph_ == bench_phase::maze_back) {
         maze_step(tapped1, tapped, held);
     } else if (idle) {
-        task_select(tapped, held, spinning_up);
+        task_select(tapped1, tapped, held1, held, spinning_up);
     } else {
         run_phases();
     }
 }
 
-void ctrl_loop::task_select(bool tapped, bool held, bool spinning_up) noexcept {
+void ctrl_loop::task_select(bool tapped1, bool tapped2, bool held1, bool held, bool spinning_up) noexcept {
     const uint64_t now_us = t_.now_us;
-    if (!spinning_up && tapped) {
+    if (!spinning_up && tapped2) {
         task_sel_ = static_cast<uint8_t>(task_sel_ % k_task_count + 1u);
-        post_led_event((task_sel_ == 4u) ? led_event::task4 : static_cast<led_event>(task_sel_));
+        post_led_event(static_cast<led_event>(task_sel_));
         if (ph_ != bench_phase::waiting) enter(bench_phase::waiting, now_us);  // the old result's LED goes off
         char line[48];
         std::snprintf(line, sizeof(line), "task %u selected: hold button 2 to confirm", task_sel_);
         (void)s_ch_ctrl.push_text(now_us, line);
-    } else if (!spinning_up && held) {
+    } else if (!spinning_up && tapped1) {
+        calib_sel_ = static_cast<uint8_t>(calib_sel_ % k_calib_count + 1u);
+        post_led_event(led_event::calib);
+        if (ph_ != bench_phase::waiting) enter(bench_phase::waiting, now_us);
+        (void)s_ch_ctrl.push_text(now_us, "colour calib selected: hold button 1");
+    } else if (!spinning_up && held1) {  // hold button 1: the calibration (none picked = the first)
+        if (s_ota.busy()) {
+            post_led_event(led_event::refused);
+            (void)s_ch_ctrl.push_text(now_us, "OTA upload running: no start");
+        } else {
+            post_led_event(led_event::confirm);
+            calib_start();
+        }
+    } else if (!spinning_up && held) {  // hold button 2: the task
         if (task_sel_ == 0u) {
             post_led_event(led_event::refused);
             (void)s_ch_ctrl.push_text(now_us, "no task selected: tap button 2 first");
         } else if (s_ota.busy()) {
             post_led_event(led_event::refused);
             (void)s_ch_ctrl.push_text(now_us, "OTA upload running: no start");
-        } else if (task_sel_ == 4u) {
-            post_led_event(led_event::confirm);
-            calib_start();
         } else if (task_sel_ == 2u) {
             post_led_event(led_event::confirm);
             maze_start();

@@ -105,6 +105,7 @@ void sensor_io_task(void*) {
     uint64_t btn1_down_us = 0ull;
     uint64_t btn2_since_us = 0ull;
     bool btn2_held_sent = false;
+    bool btn1_held_sent = false;
     bool sonar_was_on = false;
     uint32_t sonar_seq[k_sonars]{};
     loop_window win{};
@@ -194,8 +195,10 @@ void sensor_io_task(void*) {
                     if (btn2_since_us == 0ull && !first_read) btn2_since_us = now_us;
                     if (btn2_since_us != 0ull && !btn2_held_sent && now_us - btn2_since_us >= k_btn2_hold_us) {
                         btn2_held_sent = true;
-                        s_btn2_holds.fetch_add(1u);
-                        (void)s_ch_io.push_text(now_us, "button 2 held: confirm");
+                        if ((touched & pins::mcp_btn_task1_bit) == 0u) {  // both down = the slot switch, not a confirm
+                            s_btn2_holds.fetch_add(1u);
+                            (void)s_ch_io.push_text(now_us, "button 2 held: confirm");
+                        }
                     }
                 } else {
                     if (btn2_since_us != 0ull && !btn2_held_sent && now_us - btn2_since_us <= k_btn2_tap_max_us) {
@@ -205,24 +208,29 @@ void sensor_io_task(void*) {
                     btn2_since_us = 0ull;
                     btn2_held_sent = false;
                 }
-                // Button 1 taps are counted always (calibration bench); its other uses below are idle only.
+                // Button 1 (B6): a tap = next calibration (idle) / the mode's action; held 1 s = confirm the calibration.
+                // Both buttons held 3 s while idle boot the other app slot (OTA, no cable).
                 if ((touched & pins::mcp_btn_task1_bit) != 0u) {
                     if (btn1_down_us == 0ull && !first_read) btn1_down_us = now_us;
+                    if (btn1_down_us != 0ull && !btn1_held_sent && now_us - btn1_down_us >= k_btn2_hold_us) {
+                        btn1_held_sent = true;
+                        if ((touched & pins::mcp_btn_task2_bit) == 0u) {
+                            s_btn1_holds.fetch_add(1u);
+                            (void)s_ch_io.push_text(now_us, "button 1 held: confirm");
+                        }
+                    }
                 } else {
-                    if (btn1_down_us != 0ull && now_us - btn1_down_us <= k_btn2_tap_max_us) s_btn1_taps.fetch_add(1u);
+                    if (btn1_down_us != 0ull && !btn1_held_sent && now_us - btn1_down_us <= k_btn2_tap_max_us) {
+                        s_btn1_taps.fetch_add(1u);
+                        (void)s_ch_io.push_text(now_us, "button 1 tap");
+                    }
                     btn1_down_us = 0ull;
+                    btn1_held_sent = false;
                 }
-                // Touch button 1 (B6) while idle: a short touch (< 1 s) runs the LED self-test again; held 3 s
-                // boots the other app slot (OTA, no cable).
-                if ((touched & pins::mcp_btn_task1_bit) == 0u && btn1_since_us != 0ull &&
-                    now_us - btn1_since_us < 1000000ull && s_ota_allow.load()) {
-                    s_led_test.fetch_add(1u);
-                    (void)s_ch_io.push_text(now_us, "touch button 1: LED self-test");
-                }
-                if ((touched & pins::mcp_btn_task1_bit) != 0u && s_ota_allow.load()) {
+                if (touched == (pins::mcp_btn_task1_bit | pins::mcp_btn_task2_bit) && s_ota_allow.load()) {
                     if (btn1_since_us == 0ull) btn1_since_us = now_us;
                     if (now_us - btn1_since_us >= 3000000ull) {
-                        std::printf("button 1 held 3 s: booting the other app slot\n");
+                        std::printf("both buttons held 3 s: booting the other app slot\n");
                         if (!hal::ota_boot_other_slot()) {
                             (void)s_ch_io.push_text(now_us, "other slot: no valid image");
                             btn1_since_us = now_us + 60000000ull;  // not again for a minute
@@ -236,7 +244,7 @@ void sensor_io_task(void*) {
 
         s_expander.step(now_us);
 
-        // Colour sensor: a trace on request (CTRL, task 4), the LDR read on every pass while it is busy.
+        // Colour sensor: a trace on request (CTRL, calibration), the LDR read on every pass while it is busy.
         const uint32_t trace_req = s_colour_trace_req.load();
         if (trace_req != trace_req_seen) {
             trace_req_seen = trace_req;

@@ -18,7 +18,6 @@ hal::EspUdpLink s_link;
 bool s_link_ok = false;
 hal::EspOtaServer s_ota;
 std::atomic<bool> s_ota_allow{true};
-std::atomic<uint32_t> s_led_test{0u};
 
 perabot::estimation::pose_history s_hist;
 
@@ -49,6 +48,7 @@ uint8_t s_loc_sonar_pings[k_sonars];
 std::atomic<bool> s_stby_want{false};
 std::atomic<uint32_t> s_btn1_taps{0u};
 std::atomic<uint32_t> s_btn2_taps{0u};
+std::atomic<uint32_t> s_btn1_holds{0u};
 std::atomic<uint32_t> s_btn2_holds{0u};
 std::atomic<bool> s_lidar_on{false};
 std::atomic<bool> s_sonar_on{false};
@@ -58,8 +58,6 @@ std::atomic<uint32_t> s_colour_trace_req{0u};
 std::atomic<uint32_t> s_colour_read_req{0u};
 std::atomic<uint32_t> s_colour_save_req{0u};
 std::atomic<uint32_t> s_calib_led{0u};
-std::atomic<bool> s_look_on{false};
-std::atomic<uint32_t> s_look_report_req{0u};
 std::atomic<bool> s_maze_on{false};
 std::atomic<uint32_t> s_maze_lock_req{0u};
 std::atomic<uint32_t> s_maze_applied{0u};

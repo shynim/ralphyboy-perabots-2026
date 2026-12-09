@@ -71,7 +71,7 @@ enum class bench_phase : uint8_t {
     waiting = 0, rest = 1, localise = 2, locating = 3, map = 4, exit = 5, look = 6, spin = 7, plan = 8, drive = 9,
     door = 10, settle = 11, done = 12, halted = 13, recover = 14, aim = 15, scan = 16,
     servo = 17,  // arm servo setup (not reachable since 7 Dec)
-    calib = 18,  // task 4: calibration bench (maze look, colour trace)
+    calib = 18,  // colour calibration (ctrl_calib.cpp)
     maze = 19,        // task 2: standing (maze lock, waiting for go, deciding the next cell)
     maze_turn = 20,   // task 2: turning on the spot at a cell centre
     maze_drive = 21,  // task 2: driving to the next cell centre
@@ -80,7 +80,7 @@ enum class bench_phase : uint8_t {
 };
 
 // One-shot LED animations on index 0 (setup feedback).
-enum class led_event : uint8_t { none = 0, task1 = 1, task2 = 2, task3 = 3, confirm = 4, refused = 5, task4 = 6 };
+enum class led_event : uint8_t { none = 0, task1 = 1, task2 = 2, task3 = 3, confirm = 4, refused = 5, calib = 6 };
 
 // ---------------------------------------------------------------- messages between tasks
 // A path from PLAN to CTRL (triple buffer: PLAN writes, CTRL reads; seq 0 = nothing yet).
@@ -241,7 +241,6 @@ extern hal::EspUdpLink s_link;
 extern bool s_link_ok;
 extern hal::EspOtaServer s_ota;                // debug builds: uploads over WiFi (tools/ota.py)
 extern std::atomic<bool> s_ota_allow;          // CTRL -> OTA: the robot is idle (motors off), uploads allowed
-extern std::atomic<uint32_t> s_led_test;       // SENSOR_IO -> TELEM: run the LED self-test again
 
 extern perabot::estimation::pose_history s_hist;  // CTRL writes, PERCEPT / PLAN / SENSOR_IO read (lock-free)
 
@@ -275,6 +274,7 @@ extern uint8_t s_loc_sonar_pings[k_sonars];
 extern std::atomic<bool> s_stby_want;            // CTRL -> SENSOR_IO: motor driver STBY
 extern std::atomic<uint32_t> s_btn1_taps;        // SENSOR_IO -> CTRL: button 1 taps (< 0.6 s)
 extern std::atomic<uint32_t> s_btn2_taps;        // SENSOR_IO -> CTRL: button 2 taps (< 0.6 s)
+extern std::atomic<uint32_t> s_btn1_holds;       // SENSOR_IO -> CTRL: button 1 holds (>= 1 s)
 extern std::atomic<uint32_t> s_btn2_holds;       // SENSOR_IO -> CTRL: button 2 holds (>= 1 s)
 extern std::atomic<bool> s_lidar_on;             // CTRL -> LIDAR: motor on (off at power-on and when idle)
 extern std::atomic<bool> s_sonar_on;             // CTRL -> SENSOR_IO: ping the sonars (off at power-on and when idle)
@@ -285,8 +285,6 @@ extern std::atomic<uint32_t> s_colour_trace_req; // CTRL -> SENSOR_IO: run one c
 extern std::atomic<uint32_t> s_colour_read_req;  // CTRL -> SENSOR_IO: one colour read (off R G B) -> s_colour_mbox
 extern std::atomic<uint32_t> s_colour_save_req;  // CTRL -> TELEM: save s_colour_refs_mbox to NVS
 extern std::atomic<uint32_t> s_calib_led;       // CTRL -> TELEM: index 0 colour in the calibration bench (0 = cyan)
-extern std::atomic<bool> s_look_on;              // CTRL -> PERCEPT: calibration "maze look": every LiDAR point shown
-extern std::atomic<uint32_t> s_look_report_req;  // CTRL -> PERCEPT: report the LiDAR distances ahead / left / back / right
 extern std::atomic<bool> s_maze_on;              // CTRL -> PERCEPT: Trial 2 maze lock + evidence
 extern std::atomic<uint32_t> s_maze_lock_req;    // CTRL -> PERCEPT: (re)lock now, new evidence
 extern std::atomic<uint32_t> s_maze_applied;     // CTRL -> PERCEPT: the lock seq CTRL has applied to the pose
@@ -331,7 +329,7 @@ extern core::telem_channel* const s_channels[7];
 // ---------------------------------------------------------------- hardware (board.cpp)
 extern hal::EspI2cBus s_i2c;                   // SENSOR_IO only after init
 extern drivers::expander_driver s_expander;    // SENSOR_IO only after init
-extern hal::EspPwmOutput s_servo_grip;   // CTRL only; no pulses until task 4
+extern hal::EspPwmOutput s_servo_grip;   // CTRL only; no pulses (ctrl_servo not reachable)
 extern hal::EspPwmOutput s_servo_lift;
 extern drivers::motor_driver s_motors;         // CTRL
 extern drivers::encoders_driver s_encoders;    // CTRL

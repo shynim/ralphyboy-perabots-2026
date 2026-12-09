@@ -83,12 +83,9 @@ void telem_task(void*) {
     bool confirmed = false;
     bool boot_reported = false;
     // LEDs: TELEM picks the frame, SENSOR_IO owns the chain and writes it (s_led_px).
-    uint32_t led_test_seen = s_led_test.load();
-    uint64_t led_test_start_us = 0ull;  // power-on: LEDs stay off (button 1 short touch = self-test)
     uint32_t led_event_seen = s_led_event.load();
     led_event led_ev = led_event::none;
     uint64_t led_ev_start_us = 0ull;
-    uint8_t led_step_printed = 0xFFu;
     uint32_t clues_saved = s_clues_save_req.load();
     uint32_t colour_saved = s_colour_save_req.load();
     bool nvs_ready = s_nvs.init("perabot");
@@ -112,14 +109,8 @@ void telem_task(void*) {
 
         s_link.poll(now_us);
 
-        // LEDs: the self-test (boot, or button 1), else the bench state. Written only when something changes.
+        // LEDs: the bench state, a setup animation over it on index 0. Written only when something changes.
         {
-            const uint32_t req = s_led_test.load();
-            if (req != led_test_seen) {
-                led_test_seen = req;
-                led_test_start_us = now_us;
-                led_step_printed = 0xFFu;
-            }
             const uint32_t ev = s_led_event.load();
             if (ev != led_event_seen) {
                 led_event_seen = ev;
@@ -127,27 +118,10 @@ void telem_task(void*) {
                 led_ev_start_us = now_us;
             }
             hal::rgb8 px[k_leds]{};
-            const uint64_t t = now_us - led_test_start_us;
-            const bool testing = led_test_start_us != 0ull && led_test_frame(t, px);
-            if (testing) {
-                const uint8_t step = (t < 3000000ull) ? 0u : (t < 5400000ull ? 1u : 2u);
-                if (step != led_step_printed) {
-                    led_step_printed = step;
-                    static constexpr const char* k_steps[3] = {
-                        "LED test 1/3: index 0 RED, index 1 GREEN, index 2 BLUE (3 s)",
-                        "LED test 2/3: all red, green, blue, white (0.6 s each)",
-                        "LED test 3/3: white fade up and down"};
-                    std::printf("%s\n", k_steps[step]);
-                    (void)s_ch_telem.push_text(now_us, step == 0u ? "LED test: 0 red 1 green 2 blue" :
-                                                       (step == 1u ? "LED test: all R, G, B, W" : "LED test: white fade"));
-                }
-            } else {
-                led_test_start_us = 0ull;
-                led_state_frame(now_us, px);
-                if (!s_tasks_ok.load()) px[0] = ((now_us / 100000ull) % 2u == 0u) ? hal::rgb8{k_led_max, 0, 0} : hal::rgb8{0, 0, 0};
-                if (led_ev != led_event::none && !led_event_frame(led_ev, now_us - led_ev_start_us, px[0])) {
-                    led_ev = led_event::none;
-                }
+            led_state_frame(now_us, px);
+            if (!s_tasks_ok.load()) px[0] = ((now_us / 100000ull) % 2u == 0u) ? hal::rgb8{k_led_max, 0, 0} : hal::rgb8{0, 0, 0};
+            if (led_ev != led_event::none && !led_event_frame(led_ev, now_us - led_ev_start_us, px[0])) {
+                led_ev = led_event::none;
             }
             for (size_t i = 0u; i < k_leds; ++i) {
                 s_led_px[i].store((static_cast<uint32_t>(px[i].r) << 16) | (static_cast<uint32_t>(px[i].g) << 8) |

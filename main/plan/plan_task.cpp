@@ -10,12 +10,15 @@ namespace perabot::app {
 namespace {
 // complete (+ no-go marks) -> inflate -> A* to the approach point -> smooth; fills *s_plan_p. false + why when there
 // is no safe path. Margins by s_relax.
+// turn_x / turn_y: where the turn check failed (NAN when it was something else).
 bool make_plan_once(const core::map_snapshot& snap, const core::pose& from, char* why, size_t why_n,
-                    float& worst_turn_m) {
+                    float& worst_turn_m, float& turn_x, float& turn_y) {
     core::map_snapshot& s_comp = *s_comp_p;
     core::map_snapshot& s_inf = *s_inf_p;
     plan_msg& s_plan = *s_plan_p;
     worst_turn_m = 1.0f;
+    turn_x = NAN;
+    turn_y = NAN;
     complete(snap, from);  // + no-go marks
     perception::inflate_occupancy(s_comp, s_inf, k_inflation_m[s_relax]);
     float sx = 0.0f;
@@ -87,30 +90,45 @@ bool make_plan_once(const core::map_snapshot& snap, const core::pose& from, char
     if (worst_turn_m < k_turn_need_m[s_relax]) {
         std::snprintf(why, why_n, "turn %d mm clear at %d,%d", static_cast<int>(std::lround(worst_turn_m * 1000.0f)),
                       static_cast<int>(std::lround(worst_x * 1000.0f)), static_cast<int>(std::lround(worst_y * 1000.0f)));
+        turn_x = worst_x;
+        turn_y = worst_y;
         return false;
     }
     return true;
 }
 
-// make_plan_once at the normal margins, then at once with the smaller ones (s_relax 1, 2: margin and turn room);
-// still no path: the no-go marks are dropped oldest first (a way there beats no way). A plan found resets s_relax.
+// make_plan_once at the normal margins, then with the smaller ones (s_relax 1, 2: margin and turn room). At each
+// level, a path whose sharp corner is too tight to turn at gets that corner blocked and A* searches again (the next
+// route, e.g. round the other side), up to k_max_turn_blocks times. The no-go marks (where the robot got stuck) stay
+// for the whole run: no path with them = no path (CTRL recovers). A plan found resets s_relax.
 bool make_plan(const core::map_snapshot& snap, const core::pose& from, char* why, size_t why_n, float& worst_turn_m) {
-    for (;;) {
-        if (make_plan_once(snap, from, why, why_n, worst_turn_m)) {
-            s_plan_relax = s_relax;
-            s_relax = 0u;
-            return true;
+    bool ok = false;
+    for (s_relax = 0u; s_relax < 3u && !ok; ++s_relax) {
+        s_n_tblock = 0u;
+        for (;;) {
+            float tx = NAN;
+            float ty = NAN;
+            if (make_plan_once(snap, from, why, why_n, worst_turn_m, tx, ty)) {
+                s_plan_relax = s_relax;
+                ok = true;
+                break;
+            }
+            // Only a corner on the way: the robot's own spot is recovery's (escape), the approach point is fixed.
+            const bool corner = std::isfinite(tx) && std::hypot(tx - from.x_m, ty - from.y_m) > k_turn_block_radius_m &&
+                                std::hypot(tx - k_approach_x_m, ty - k_goal_y_m) > k_turn_block_radius_m;
+            if (!corner || s_n_tblock == k_max_turn_blocks) break;
+            s_tblock_x[s_n_tblock] = tx;
+            s_tblock_y[s_n_tblock] = ty;
+            ++s_n_tblock;
+            char line[48];
+            std::snprintf(line, sizeof(line), "too tight at %d,%d: other way", static_cast<int>(std::lround(tx * 1000.0f)),
+                          static_cast<int>(std::lround(ty * 1000.0f)));
+            (void)s_ch_plan.push_text(s_clock.now_us(), line);
         }
-        if (s_relax < 2u) {
-            ++s_relax;
-            continue;
-        }
-        if (s_n_nogo == 0u) break;
-        drop_oldest_nogo();
-        (void)s_ch_plan.push_text(s_clock.now_us(), "no path: dropped a no-go mark");
     }
+    s_n_tblock = 0u;  // blocks are for this search only (the map record and the blocked-path check don't see them)
     s_relax = 0u;
-    return false;
+    return ok;
 }
 }  // namespace
 
