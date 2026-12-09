@@ -52,6 +52,7 @@ inline constexpr uint64_t btn_poll_period_us = 20000ull;      // 50 Hz
 inline constexpr uint64_t btn_long_press_us = 1000000ull;     // 1 s
 inline constexpr uint64_t btn_cal_hold_us = 2000000ull;       // 2 s
 inline constexpr uint64_t qtr_charge_pulse_us = 10ull;
+inline constexpr uint64_t qtr_read_period_us = 5000ull;      // one RC read (<= qtr_max_pulse_us) every 5 ms
 
 // Sonars fire one at a time. The range limit (tuning::sonar_max_range_m = 0.60 m) only shortens our own
 // listening window (~3.5 ms of echo). The gap between two pings is set by the room: the previous ping keeps

@@ -86,13 +86,13 @@ turn on.
   residual; fixes in the leg). Button 1 tap = report (edge counts, the measured pitch, line positions and hits, an
   ASCII maze: `--`/`|` wall, blank open, `?` unknown, `()` the robot). Hold button 2 = end.
 
-**Calibration 1 = colour** (`ctrl/ctrl_calib.cpp`, LED cyan): idle, button 1 taps cycle the calibrations (cyan blink), hold button 1
+**Calibration 1 = colour** (`ctrl/ctrl_calib.cpp`, LED cyan): idle, button 1 taps cycle the calibrations (LED index 1 = calibrations only: the pick cyan colour / magenta line, their status colours and ok / refused blinks; index 0 = tasks only; index 1 off once a task is tapped), hold button 1
 enters. Inside: button 2 tap = next mode, button 1 tap = go, hold button 2 = end. Mode 1 (on entry) *colour trace*: LED
 index 2 off R off G off B off W, `col ...` / `cr ...` lines.
-Mode 2 *colour calibration* (index 0 = the surface to take: white floor, blue, green, red marker): tap 1 = 3 reads
+Mode 2 *colour calibration* (index 1 = the surface to take: white floor, blue, green, red marker): tap 1 = 3 reads
 (keep still), `cal ...` lines, saved to NVS at once (TELEM; loaded at boot), then the next surface; with all 4
 `sep FB 10 FG ...` every pair in % + `colour sep ok` / `LOW` (< 8). Mode 3 *colour test*: reads one after another,
-index 0 = result (white floor, blue, green, red, magenta unknown), `T <tile> <d floor> <d blue> <d green> <d red>
+index 1 = result (white floor, blue, green, red, magenta unknown), `T <tile> <d floor> <d blue> <d green> <d red>
 m<margin> off/r/g/b` (distances in % of the brightest signature).
 A read (`drivers/colour`, SENSOR_IO, 0.73 s): off (`colour_off_settle_us` 300 ms: the LDR falls slowly), R, G, B
 (`colour_settle_us` 90 ms; trace 9 Dec: rises to 98 % in 30-90 ms, falls in ~240 ms), each then `colour_avg_us` averaged;
@@ -103,7 +103,16 @@ two agree (margin >= 4 %; 3 reads, 4 s at most): `t c,r#n ...`, then
 `read c,r: blue|green|red|none|unknown`; blue / green go into the clues and record 48 (tile 1 / 2).
 SENSOR_IO owns the LED chain (TELEM picks LEDs 0/1 in `s_led_px`).
 
-**Setup.** At power-on nothing runs. On button 2 (B7), a tap picks the task (1 → 2 → 3; LED index 0 blinks red / green / blue); button 1 (B6) taps cycle the calibrations (cyan blink). A 1 s hold on button 2 starts the task, on button 1 enters the calibration. For task 1, the LiDAR spins up and the run starts once its rpm is in band.
+**Calibration 2 = line sensor** (QTR-8RC, 9 Dec; raw reads + position worked on the robot, the sweep-only flow not
+yet run): button 1 tap twice (index 1 magenta), hold button 1 = the sweep starts at once (index 1 amber, emitters on):
+move every channel over the line and the floor; tap 1 or 10 s = stop: `mn` / `mx`, saved to NVS "line_cal" (loaded at
+boot) if every range >= `qtr_min_range_us`, else `line calib: weak ch ...` (not saved); then idle, emitters off. Hold 2
+= abort. SENSOR_IO reads while `s_line_mode` != 0 (`drivers/line`: arm 8 GPIO fall-edge IRQs, charge all pins 10 us
+with one register write, release, after 2.5 ms each channel = fall - release, no fall = 2500; a read every 5 ms).
+Emitters = MCP23017 A6 (LEDON, off from boot). Position: `perception/line_position` (as `readLineBlack()`): 0..7000,
+channel 1 = 0 = the robot's RIGHT; `line_offset_m` + = left; lost = the end it was last seen.
+
+**Setup.** At power-on nothing runs. On button 2 (B7), a tap picks the task (1 → 2 → 3; LED index 0 blinks red / green / blue); button 1 (B6) taps cycle the calibrations (index 1: cyan colour, magenta line). A 1 s hold on button 2 starts the task, on button 1 enters the calibration. For task 1, the LiDAR spins up and the run starts once its rpm is in band.
 
 **Placing the robot:** centred in START (or slightly right), facing straight along the field (+y). That is the guess pose until the fix.
 
@@ -125,7 +134,7 @@ SENSOR_IO owns the LED chain (TELEM picks LEDs 0/1 in `s_led_px`).
 **Trial 1 frame:** origin at the START square's outer corner. x runs across the field (the door is in the x = 1.22 wall); y runs along it (2.44 m).
 
 ## Trial 1 status notes (moved from CLAUDE.md 9 Dec)
-- Power-on: nothing runs (LiDAR motor off via `set_motor_enabled(false)`, sonars silent, LEDs off). Button 2 tap (< 0.6 s) cycles task 1 -> 2 -> 3, LED index 0 blinks red / green / blue; hold 1 s = confirm (double white blink, 3 red = refused). Task 1: LiDAR on, the run starts when rpm is in band (>= 1.5 s, gives up after 10 s); tasks 2/3 only confirm (not written). Done / halted -> LiDAR + sonars off. During a run index 0 shows the phase colour. Button 1: tap = next calibration, hold 1 s = enter it; both buttons held 3 s while idle = boot the other OTA slot. **Works on the robot (6 Dec, f1286dc). Next: button 1 + LED index 1 (user will specify).**
+- Power-on: nothing runs (LiDAR motor off via `set_motor_enabled(false)`, sonars silent, LEDs off). Button 2 tap (< 0.6 s) cycles task 1 -> 2 -> 3, LED index 0 blinks red / green / blue; hold 1 s = confirm (double white blink, 3 red = refused). Task 1: LiDAR on, the run starts when rpm is in band (>= 1.5 s, gives up after 10 s); tasks 2/3 only confirm (not written). Done / halted -> LiDAR + sonars off. During a run index 0 shows the phase colour. Button 1: tap = next calibration, hold 1 s = enter it; both buttons held 3 s while idle = boot the other OTA slot. **Works on the robot (6 Dec, f1286dc).** 9 Dec: index 1 = calibrations only.
 - **Trial 1 v2 (6 Dec, best so far; start fix works on the robot, margin / explore / probe changes not yet run):** robot placed centred in START facing +y.
   2 s rest -> exit arc (6 cm, 60 deg right arc r 0.30, 4 cm; no spin inside START: walls are in the LiDAR blind zone)
   -> fix spin collecting LiDAR points (guess frame) -> PLAN `fit_start_walls` on the left + bottom walls' face-on

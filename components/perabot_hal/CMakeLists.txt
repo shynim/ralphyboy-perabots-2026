@@ -12,6 +12,7 @@ idf_component_register(
     "pcnt.cpp"
     "pwm.cpp"
     "capture.cpp"
+    "rc_pins.cpp"
     "rmt.cpp"
     "udp_link.cpp"
     "ota.cpp"

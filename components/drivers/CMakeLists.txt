@@ -7,6 +7,7 @@ idf_component_register(
     "motors.cpp"
     "encoders.cpp"
     "colour.cpp"
+    "line.cpp"
   INCLUDE_DIRS
     "include"
   REQUIRES

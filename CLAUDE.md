@@ -28,12 +28,13 @@ Layers call downward only: mission → planning → perception/estimation/contro
 - `main/` = the bench app (all trials), namespace `perabot::app`. **Read `main/README.md` first** (module map, every task's sequence, results). `common/` (app.h shared types + cross-task state, app_config.h, shared.cpp), `ctrl/` (ctrl_task loop, ctrl_trial1, ctrl_trial2 maze, ctrl_calib colour calibration, ctrl_servo unreachable), `io/` (sensor_io: sonars, buttons, colour, LEDs), `percept/` (map, percept_maze), `plan/` (A*, plan_maze explorer), `telem/` (telem_task, leds). Button 2 tap = task 1→2→3; hold 2 = start the task; button 1 taps = calibration (only colour so far), hold 1 = enter it. In calibration: 2 = next mode (1 trace, 2 calibrate, 3 test), 1 = go, hold 2 = end.
 - `components/`: config, core (types units mailbox triple_buffer spsc_ring crc telem), perabot_hal (clock nvs uart i2c adc pcnt pwm capture rmt udp_link ota), drivers (expander imu sonar lidar motors encoders colour), perception (occupancy map_builder deskew scan_assembler cube_complete corner_fit sonar_fusion wall_fix sonar_placer sonar_grow maze_evidence wall_fit tiles), estimation (pose_history pose_estimator), control (wheel_pi path_follower governor primitives trapezoid_profile), planning (astar start_exit escape maze_model turns explorer). New `.cpp` → add to that component's CMake SRCS.
 - `apps/<name>/` = frozen passed benches (old ones assume active-low buttons, imu yaw sign +1). `tools/` = idf_env.sh debug.sh ota.py telem_rx.py (logger) maze_beams.py + plot/fit scripts. `host_test/` (replay_maze.cpp replays a run's beams vs Figure 1). `../Robot-Dashboard/` = friend's dashboard (`./run.sh --no-fake`; record layouts in its PROTOCOL.md, mirrored in tools/telem_rx.py).
-- Not written: drivers `line pixels arm ui`; planning `board_solver line_graph`; `mission/`, `system/` (must use GPTimer, not vTaskDelay loops), host_test CMake.
+- Not written: drivers `pixels arm ui` (line = raw + calibrate + position, no pattern); planning `board_solver line_graph`; `mission/`, `system/` (must use GPTimer, not vTaskDelay loops), host_test CMake.
 
 ## Status (9 Dec)
 - **Task 1** (Trial 1 v2): reaches the maze door on the floor (best 113 s). TODO list: auto-memory trial1-v2-progress.
 - **Task 2** (Trial 2): tour explorer + straight runs + corner arcs; full runs give correct clues. 7-9 Dec fixes not yet run on the robot: wall-end hits no longer flip doorways (maze_evidence `on_wall_face`), turns 1.5 rad/s, maze yaw tolerance 1.5°, colour reads in dead ends. Details: README task 2 + memory trial2-progress.
 - **Colour** (9 Dec): LDR + WS2812 index 2; calibrated floor / blue / green / red in colour calibration mode 2 (NVS "colour_refs"), mode 3 = live test. Works, but LED light leaks into the LDR (surfaces only 10-28 % apart): suggested a black tube. Recalibrate at the venue (2-min window).
+- **Line sensor** (9 Dec): raw reads + position work on the robot (ch 1 = right). Calibration 2 = one sweep (tap 1 / 10 s) -> NVS; sweep-only flow not yet run (README). LEDs: index 0 = tasks only, index 1 = calibrations only (pick cyan colour / magenta line, status, blinks).
 - Task 3 not written.
 
 ## Hardware facts (values in config headers)
@@ -41,9 +42,10 @@ Layers call downward only: mission → planning → perception/estimation/contro
 - Wheels L 43.17 / R 43.82 mm, track 121.2 (recalibrate: tape 123); `imu_yaw_sign -1`, BNO085 heading trusted.
 - LiDAR 250 rpm, blind < 15 cm, plane 7.8 cm; sees black only face-on, never phantoms; maze trust ≤ 0.8 m.
 - Sonars F L R FL FR (HC-SR04): echo = perpendicular distance to the nearest face within ±42°; FR yaw -36°; maze F/L/R ~10 mm short; FL/FR useless on maze walls.
-- Buttons MCP23017 B6 = 1, B7 = 2, active high. WS2812 on GPIO 42: 0 state LED, 1 setup, 2 colour sensor. Colour LDR GPIO1 (ADC1 ch0), sensor 7 cm ahead of the axle, 2 cm right.
+- QTR-8RC on GPIO 4 5 6 7 15 16 17 18 (ch 1..8), LEDON = MCP23017 A6 (high = on).
+- Buttons MCP23017 B6 = 1, B7 = 2, active high. WS2812 on GPIO 42: 0 tasks, 1 calibrations, 2 colour sensor. Colour LDR GPIO1 (ADC1 ch0), sensor 7 cm ahead of the axle, 2 cm right.
 - Home maze = Figure 1 layout, ~25.8 × 25.6 cm pitch (rulebook 25), segments up to 5 cm off. Arena walls black 10 cm; maze walls white.
 - Debug build internal RAM is tight: big buffers + PERCEPT/PLAN stacks in PSRAM; TELEM prints "boot: tasks ok, iram N free".
 
 ## Known deviations / open (raise with the user, don't fix unasked)
-IDF 6.1.1, snake_case, LiDAR 250 rpm, HAL named `perabot_hal`; WiFi telemetry + OTA are debug-only (not in the doc); hotspot creds in git-ignored `sdkconfig.wifi` (never commit); `sdkconfig.wifi.example` deletion left uncommitted. QTR edge-IRQ path unlocked/non-IRAM (fix with the line driver). Governor direction-blind, unused. pose_estimator re-applies a clamped correction every tick (latent). Look timeout forces a wall (fine while the evidence is clean).
+IDF 6.1.1, snake_case, LiDAR 250 rpm, HAL named `perabot_hal`; WiFi telemetry + OTA are debug-only (not in the doc); hotspot creds in git-ignored `sdkconfig.wifi` (never commit); `sdkconfig.wifi.example` deletion left uncommitted. Governor direction-blind, unused. pose_estimator re-applies a clamped correction every tick (latent). Look timeout forces a wall (fine while the evidence is clean).

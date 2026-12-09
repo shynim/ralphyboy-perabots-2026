@@ -168,6 +168,18 @@ bool expander_driver::set_stby(bool enabled) noexcept {
     return true;
 }
 
+bool expander_driver::set_qtr_led(bool on) noexcept {
+    constexpr uint8_t k_mask = config::pins::mcp_qtr_led_bit;
+    shadow_porta_ = on ? static_cast<uint8_t>(shadow_porta_ | k_mask)
+                       : static_cast<uint8_t>(shadow_porta_ & static_cast<uint8_t>(~k_mask));
+    if (!flush_outputs()) {
+        state_ = (consecutive_failures_ >= 3u) ? core::health_state::health_failed
+                                               : core::health_state::health_degraded;
+        return false;
+    }
+    return true;
+}
+
 bool expander_driver::apply_direction(const core::dir_request& req,
                                       core::dir_applied& applied_out,
                                       uint64_t now_us) noexcept {

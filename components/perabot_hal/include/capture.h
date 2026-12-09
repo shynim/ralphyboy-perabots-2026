@@ -44,6 +44,8 @@ public:
     // Called from the MCPWM capture ISR (IRAM). ticks = hardware-latched capture timer value,
     // so the pulse width is exact no matter how late the ISR runs; isr_us only dates the pulse.
     void on_hw_edge(bool rising, uint32_t ticks, uint64_t isr_us) noexcept;
+    // Called from the GPIO ISR in edge-IRQ mode (QTR): the fall time.
+    void on_edge_fall(uint64_t isr_us) noexcept;
     uint32_t resolution_hz() const noexcept { return res_hz_; }
     void set_test_resolution_hz(uint32_t hz) noexcept;  // host tests only
 

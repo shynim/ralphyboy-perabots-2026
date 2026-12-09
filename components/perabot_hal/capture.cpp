@@ -64,8 +64,7 @@ void IRAM_ATTR qtr_falling_edge_isr(void* arg) {
     if (self == nullptr) {
         return;
     }
-    const uint64_t now = static_cast<uint64_t>(esp_timer_get_time());
-    self->inject_test_fall(now);
+    self->on_edge_fall(static_cast<uint64_t>(esp_timer_get_time()));
 }
 
 }  // namespace
@@ -114,6 +113,16 @@ PB_CAP_IRAM void EspCaptureTimer::on_hw_edge(bool rising, uint32_t ticks, uint64
         }
     }
     is_high_now_ = rising;
+    PB_CAP_UNLOCK_ISR();
+}
+
+// GPIO ISR (QTR edge mode): the first fall after arm() counts; later ones (noise) are ignored.
+PB_CAP_IRAM void EspCaptureTimer::on_edge_fall(uint64_t isr_us) noexcept {
+    PB_CAP_LOCK_ISR();
+    if (armed_ && !has_fall_ && isr_us >= arm_time_us_) {
+        fall_us_ = isr_us;
+        has_fall_ = true;
+    }
     PB_CAP_UNLOCK_ISR();
 }
 

@@ -301,21 +301,24 @@ void ctrl_loop::task_select(bool tapped1, bool tapped2, bool held1, bool held, b
     if (!spinning_up && tapped2) {
         task_sel_ = static_cast<uint8_t>(task_sel_ % k_task_count + 1u);
         post_led_event(static_cast<led_event>(task_sel_));
+        calib_sel_ = 0u;  // index 1 off: a task is picked now
+        s_calib_sel.store(0u);
         if (ph_ != bench_phase::waiting) enter(bench_phase::waiting, now_us);  // the old result's LED goes off
         char line[48];
         std::snprintf(line, sizeof(line), "task %u selected: hold button 2 to confirm", task_sel_);
         (void)s_ch_ctrl.push_text(now_us, line);
     } else if (!spinning_up && tapped1) {
         calib_sel_ = static_cast<uint8_t>(calib_sel_ % k_calib_count + 1u);
-        post_led_event(led_event::calib);
+        s_calib_sel.store(calib_sel_);  // index 1 shows it (cyan colour, magenta line)
         if (ph_ != bench_phase::waiting) enter(bench_phase::waiting, now_us);
-        (void)s_ch_ctrl.push_text(now_us, "colour calib selected: hold button 1");
+        (void)s_ch_ctrl.push_text(now_us, calib_sel_ == 2u ? "line calib selected: hold button 1"
+                                                           : "colour calib selected: hold button 1");
     } else if (!spinning_up && held1) {  // hold button 1: the calibration (none picked = the first)
         if (s_ota.busy()) {
-            post_led_event(led_event::refused);
+            post_led_event(led_event::calib_refused);
             (void)s_ch_ctrl.push_text(now_us, "OTA upload running: no start");
         } else {
-            post_led_event(led_event::confirm);
+            post_led_event(led_event::calib_confirm);
             calib_start();
         }
     } else if (!spinning_up && held) {  // hold button 2: the task

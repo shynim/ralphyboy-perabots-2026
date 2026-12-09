@@ -98,6 +98,7 @@ inline constexpr sensor_pose_2d sonar_poses[sonar_count] = {
 inline constexpr float qtr_axle_forward_m = 0.073f;  // CAD sensor row (5 Dec), was 0.065
 inline constexpr float qtr_lateral_offset_m = 0.0f;
 inline constexpr float qtr_pitch_m = 0.009525f;  // 0.375 in QTR-8RC sensor pitch
+inline constexpr bool qtr_ch1_on_left = false;   // channel 1 (GPIO 4) is on the robot's RIGHT (user, 9 Dec)
 
 // Colour sensor (LDR + WS2812 index 2) under the robot: 7 cm ahead of the axle, 2 cm right (user, 7 Dec; y is left).
 inline constexpr float colour_sensor_x_m = 0.070f;

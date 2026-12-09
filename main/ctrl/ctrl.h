@@ -69,6 +69,8 @@ private:
     void calib_step(bool tapped1, bool tapped2, bool held) noexcept;
     void calib_mode(uint8_t mode) noexcept;
     void calib_colour(bool tapped1) noexcept;
+    void calib_line(bool tapped1) noexcept;
+    void line_sweep_end() noexcept;
 
     // ---- task 2, Trial 2 (ctrl_trial2.cpp)
     void maze_start() noexcept;
@@ -135,7 +137,7 @@ private:
 
     // Select while idle: button 2 taps = task, hold = start it; button 1 taps = calibration, hold = enter it.
     uint8_t task_sel_ = 0u;            // 0 none (power-on), 1..3 picked by button 2 taps
-    uint8_t calib_sel_ = 0u;           // 0 none, 1 = colour
+    uint8_t calib_sel_ = 0u;           // 0 none, 1 = colour, 2 = line
     uint32_t taps_seen_ = 0u;
     uint32_t holds_seen_ = 0u;
     uint32_t holds1_seen_ = 0u;
@@ -151,6 +153,11 @@ private:
     uint32_t calib_col_seq_ = 0u;
     float calib_col_sum_[4]{};       // off, r, g, b
     perception::colour_refs calib_refs_{};
+    // Line calibration (calibration 2): one sweep, min / max raw us per channel.
+    uint32_t line_seq_ = 0u;
+    uint64_t line_sweep_us_ = 0ull;  // sweep start
+    uint32_t line_sweep_n_ = 0u;     // reads taken
+    perception::line_calib line_cal_{};
     uint32_t maze_lock_seen_ = 0u;  // the last maze lock CTRL took from PERCEPT
 
     // Task 2 cell moves (ctrl_trial2.cpp). Cell (-1, entry row) = the entry marker, outside the maze.

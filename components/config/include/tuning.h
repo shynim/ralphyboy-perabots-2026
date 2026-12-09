@@ -107,6 +107,13 @@ inline constexpr int16_t sonar_fuse_weight_near = 2;
 inline constexpr int16_t sonar_fuse_weight_far = 1;    // farther: wide arc, half the weight
 inline constexpr int16_t sonar_lidar_free_evidence = -3;  // a cell the LiDAR saw through 3+ times is free
 inline constexpr uint32_t qtr_max_pulse_us = 2500u;
+// Line position, as Pololu QTRSensors readLineBlack: calibrated 0..1 per channel (1 = black); below the noise level a
+// channel is ignored, the line is "seen" when one channel reaches on_line. Calibration: each channel's max - min must
+// reach min_range (else that channel saw no black / no white during the sweep).
+inline constexpr float qtr_noise_frac = 0.05f;        // library 50 / 1000
+inline constexpr float qtr_on_line_frac = 0.20f;      // library 200 / 1000
+inline constexpr uint16_t qtr_min_range_us = 300u;
+inline constexpr uint64_t qtr_sweep_max_us = 10000000ull;  // a calibration sweep stops itself after 10 s
 inline constexpr uint8_t qtr_junction_confirm_sweeps = 3u;
 inline constexpr uint8_t maze_wall_vote_threshold = 3u;
 // Trial 2 maze, from the step 2 bench (7 Dec, log 20261207_154630 + tape): white walls.

@@ -88,6 +88,7 @@ void telem_task(void*) {
     uint64_t led_ev_start_us = 0ull;
     uint32_t clues_saved = s_clues_save_req.load();
     uint32_t colour_saved = s_colour_save_req.load();
+    uint32_t line_saved = s_line_save_req.load();
     bool nvs_ready = s_nvs.init("perabot");
     {  // the colour calibration from the last time (venue light: recalibrate there)
         perception::colour_refs refs{};
@@ -102,6 +103,19 @@ void telem_task(void*) {
         if (valid) s_colour_refs_mbox.write(refs);
         std::printf("colour calibration: %s\n", valid ? "loaded from NVS" : (found ? "NVS blob invalid" : "none"));
     }
+    {  // the line sensor calibration from the last time
+        perception::line_calib cal{};
+        bool found = false;
+        const bool ok = nvs_ready && s_nvs.load_blob("line_cal", &cal, sizeof(cal), found) && found;
+        bool valid = false;
+        if (ok && cal.magic == perception::k_line_calib_magic) {
+            const uint32_t crc = cal.crc32;
+            cal.crc32 = 0u;
+            valid = core::crc32(reinterpret_cast<const uint8_t*>(&cal), sizeof(cal)) == crc;
+        }
+        if (valid) s_line_cal_mbox.write(cal);
+        std::printf("line calibration: %s\n", valid ? "loaded from NVS" : (found ? "NVS blob invalid" : "none"));
+    }
 
     for (;;) {
         (void)xTaskDelayUntil(&wake, ticks_at_least_one(static_cast<uint32_t>(timing::telem_frame_period_us / 1000ull)));
@@ -109,7 +123,7 @@ void telem_task(void*) {
 
         s_link.poll(now_us);
 
-        // LEDs: the bench state, a setup animation over it on index 0. Written only when something changes.
+        // LEDs: the bench state, a setup animation over it (index 0 tasks, 1 calibrations). Written only when something changes.
         {
             const uint32_t ev = s_led_event.load();
             if (ev != led_event_seen) {
@@ -120,7 +134,8 @@ void telem_task(void*) {
             hal::rgb8 px[k_leds]{};
             led_state_frame(now_us, px);
             if (!s_tasks_ok.load()) px[0] = ((now_us / 100000ull) % 2u == 0u) ? hal::rgb8{k_led_max, 0, 0} : hal::rgb8{0, 0, 0};
-            if (led_ev != led_event::none && !led_event_frame(led_ev, now_us - led_ev_start_us, px[0])) {
+            hal::rgb8& ev_px = led_event_on_calib(led_ev) ? px[1] : px[0];  // tasks on 0, calibrations on 1
+            if (led_ev != led_event::none && !led_event_frame(led_ev, now_us - led_ev_start_us, ev_px)) {
                 led_ev = led_event::none;
             }
             for (size_t i = 0u; i < k_leds; ++i) {
@@ -165,6 +180,19 @@ void telem_task(void*) {
                      s_nvs.save_blob("colour_refs", &refs, sizeof(refs));
             }
             (void)s_ch_telem.push_text(now_us, ok ? "colour: calibration saved to NVS" : "colour: NVS save FAILED");
+        }
+        if (s_line_save_req.load() != line_saved) {
+            line_saved = s_line_save_req.load();
+            perception::line_calib cal{};
+            bool ok = s_line_cal_mbox.read(cal);
+            if (ok) {
+                cal.magic = perception::k_line_calib_magic;
+                cal.version = 1u;
+                cal.crc32 = 0u;
+                cal.crc32 = core::crc32(reinterpret_cast<const uint8_t*>(&cal), sizeof(cal));
+                ok = (nvs_ready || (nvs_ready = s_nvs.init("perabot"))) && s_nvs.save_blob("line_cal", &cal, sizeof(cal));
+            }
+            (void)s_ch_telem.push_text(now_us, ok ? "line: calibration saved to NVS" : "line: NVS save FAILED");
         }
         // An uploaded image confirms itself once it has shown it can take the next upload (and ran 10 s).
         if (!confirmed && s_ota.running() && s_link.has_ip() && now_us >= 10000000ull) {

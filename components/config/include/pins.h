@@ -14,7 +14,7 @@ inline constexpr int colour_ldr_adc_gpio = 1;     // ADC1 channel 0: 3.3V -> LDR
 // motors bench; wires not reachable), so left/right are swapped here and in the dir bits below.
 inline constexpr int motor_pwm_left_gpio = 21;    // TB6612 PWMB -> left motor, LEDC 20 kHz
 inline constexpr int servo_grip_gpio = 3;         // Strap pin: LEDC 50 Hz + 10k pull-down
-inline constexpr int qtr_gpio[8] = {4, 5, 6, 7, 15, 16, 17, 18}; // QTR-8RC channels 1..8
+inline constexpr int qtr_gpio[8] = {4, 5, 6, 7, 15, 16, 17, 18}; // QTR-8RC channels 1..8 (GPIO edge IRQ, no pulls)
 
 inline constexpr int i2c0_sda_gpio = 8;           // I2C0 SDA (4.7k pull-up to 3.3V)
 inline constexpr int i2c0_scl_gpio = 9;           // I2C0 SCL (4.7k pull-up to 3.3V)
@@ -92,7 +92,8 @@ inline constexpr uint8_t mcp_trig_fr_bit = (1u << 2);     // A2 (front-right 45 
 inline constexpr uint8_t mcp_trig_left_bit = (1u << 3);   // A3
 inline constexpr uint8_t mcp_trig_right_bit = (1u << 4);  // A4
 inline constexpr uint8_t mcp_stby_bit = (1u << 5);        // A5 (TB6612 STBY, 10k pull-down)
-inline constexpr uint8_t mcp_port_a_unused_mask = (1u << 6) | (1u << 7);
+inline constexpr uint8_t mcp_qtr_led_bit = (1u << 6);    // A6 QTR-8RC LEDON (high = emitters on; board pull-up)
+inline constexpr uint8_t mcp_port_a_unused_mask = (1u << 7);
 
 // Task buttons are capacitive touch modules (TTP223-style, push-pull output), not push buttons.
 inline constexpr uint8_t mcp_btn_task1_bit = (1u << 6);   // B6 touch button 1

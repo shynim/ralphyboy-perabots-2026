@@ -30,6 +30,8 @@
 #include "i2c.h"
 #include "imu.h"
 #include "lidar.h"
+#include "line.h"
+#include "line_position.h"
 #include "mailbox.h"
 #include "map_builder.h"
 #include "maze_evidence.h"
@@ -79,8 +81,13 @@ enum class bench_phase : uint8_t {
     maze_back = 23    // task 2: reversing out of a dead end to the cell it came from
 };
 
-// One-shot LED animations on index 0 (setup feedback).
-enum class led_event : uint8_t { none = 0, task1 = 1, task2 = 2, task3 = 3, confirm = 4, refused = 5, calib = 6 };
+// confirm / refused blink index 0 (tasks); calib_confirm / calib_refused blink index 1 (calibrations).
+enum class led_event : uint8_t {
+    none = 0, task1 = 1, task2 = 2, task3 = 3, confirm = 4, refused = 5, calib_confirm = 6, calib_refused = 7
+};
+inline bool led_event_on_calib(led_event e) {
+    return e == led_event::calib_confirm || e == led_event::calib_refused;
+}
 
 // ---------------------------------------------------------------- messages between tasks
 // A path from PLAN to CTRL (triple buffer: PLAN writes, CTRL reads; seq 0 = nothing yet).
@@ -284,7 +291,12 @@ extern std::atomic<uint32_t> s_led_px[pins::rgb_chain_count];       // TELEM -> 
 extern std::atomic<uint32_t> s_colour_trace_req; // CTRL -> SENSOR_IO: run one colour settle trace
 extern std::atomic<uint32_t> s_colour_read_req;  // CTRL -> SENSOR_IO: one colour read (off R G B) -> s_colour_mbox
 extern std::atomic<uint32_t> s_colour_save_req;  // CTRL -> TELEM: save s_colour_refs_mbox to NVS
-extern std::atomic<uint32_t> s_calib_led;       // CTRL -> TELEM: index 0 colour in the calibration bench (0 = cyan)
+extern std::atomic<uint8_t> s_line_mode;      // CTRL -> SENSOR_IO: QTR reads 0 off, 1 emitters on, 2 emitters off
+extern core::mailbox<core::line_sample> s_line_mbox;  // SENSOR_IO -> CTRL: the last QTR read (raw us)
+extern core::mailbox<perception::line_calib> s_line_cal_mbox;  // TELEM (NVS at boot) / CTRL (calibration) -> CTRL
+extern std::atomic<uint32_t> s_line_save_req;    // CTRL -> TELEM: save s_line_cal_mbox to NVS
+extern std::atomic<uint8_t> s_calib_sel;       // CTRL -> TELEM: the picked calibration (LED index 1), 0 none
+extern std::atomic<uint32_t> s_calib_led;       // CTRL -> TELEM: index 1 status in a calibration (0 = the calibration colour)
 extern std::atomic<bool> s_maze_on;              // CTRL -> PERCEPT: Trial 2 maze lock + evidence
 extern std::atomic<uint32_t> s_maze_lock_req;    // CTRL -> PERCEPT: (re)lock now, new evidence
 extern std::atomic<uint32_t> s_maze_applied;     // CTRL -> PERCEPT: the lock seq CTRL has applied to the pose
@@ -334,6 +346,7 @@ extern hal::EspPwmOutput s_servo_lift;
 extern drivers::motor_driver s_motors;         // CTRL
 extern drivers::encoders_driver s_encoders;    // CTRL
 extern drivers::sonar_array_driver s_sonars;   // SENSOR_IO
+extern drivers::line_driver s_line;            // SENSOR_IO (QTR-8RC raw)
 bool init_hardware();
 
 // ---------------------------------------------------------------- helpers (shared.cpp)

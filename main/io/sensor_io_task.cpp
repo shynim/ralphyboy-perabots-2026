@@ -122,6 +122,7 @@ void sensor_io_task(void*) {
     bool read_pending = false;
     uint32_t led_written[pins::rgb_chain_count]{};
     bool led_any = false;
+    uint8_t line_mode_applied = 0u;  // emitters off from the expander init
 
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, ticks_at_least_one(k_io_wait_ms));
@@ -243,6 +244,18 @@ void sensor_io_task(void*) {
         }
 
         s_expander.step(now_us);
+
+        // QTR-8RC: reads only while CTRL asks (mode 1 = emitters on, 2 = off: ambient check); A6 = LEDON.
+        const uint8_t line_mode = s_line_mode.load();
+        if (line_mode != line_mode_applied && s_expander.set_qtr_led(line_mode == 1u)) {
+            if (line_mode == 0u) s_line.safe();
+            line_mode_applied = line_mode;
+        }
+        if (line_mode != 0u) {
+            s_line.step(now_us);
+            core::line_sample ls{};
+            if (s_line.take(ls)) s_line_mbox.write(ls);
+        }
 
         // Colour sensor: a trace on request (CTRL, calibration), the LDR read on every pass while it is busy.
         const uint32_t trace_req = s_colour_trace_req.load();

@@ -53,7 +53,7 @@ inline constexpr uint64_t k_btn2_hold_us = 1000000ull;       // held this long =
 inline constexpr uint64_t k_spinup_min_us = 1500000ull;      // LiDAR motor on -> at least this before the run starts
 inline constexpr uint64_t k_spinup_timeout_us = 10000000ull; // rpm still out of band: give up, back to idle
 inline constexpr uint8_t k_task_count = 3u;                  // button 2 taps cycle 1..3: the 3 trials
-inline constexpr uint8_t k_calib_count = 1u;                 // button 1 taps cycle these: 1 = colour (ctrl_calib.cpp)
+inline constexpr uint8_t k_calib_count = 2u;                 // button 1 taps cycle these: 1 = colour, 2 = line (ctrl_calib.cpp)
 // The arm servo setup (ctrl_servo.cpp) is kept but NOT reachable (user, 7 Dec): call servo_start() from task_select
 // to bring it back.
 // Arm servo setup (MG90S): pulse widths, 1500 us = 90 deg.

@@ -13,6 +13,8 @@ hal::EspPwmOutput s_pwm_right;
 hal::EspPcntCounter s_pcnt_left;
 hal::EspPcntCounter s_pcnt_right;
 hal::EspCaptureTimer s_echo[k_sonars];
+hal::EspRcPins s_qtr_pins;
+hal::EspCaptureTimer s_qtr_edge[drivers::k_line_channels];
 }  // namespace
 
 hal::EspPwmOutput s_servo_grip;
@@ -22,6 +24,7 @@ drivers::expander_driver s_expander;
 drivers::motor_driver s_motors;
 drivers::encoders_driver s_encoders;
 drivers::sonar_array_driver s_sonars;  // SENSOR_IO only (init here)
+drivers::line_driver s_line;           // SENSOR_IO only (init here)
 
 bool init_hardware() {
     gpio_config_t abort_cfg{};
@@ -64,6 +67,16 @@ bool init_hardware() {
     }
     const bool sonar_ok = exp_ok && echo_ok && s_sonars.init(&s_expander, echo_ptrs, nullptr);
 
+    // QTR-8RC: pins (charge / release) first, then a fall-edge IRQ per pin. Not part of the init result yet.
+    bool qtr_ok = s_qtr_pins.init(pins::qtr_gpio, drivers::k_line_channels);
+    perabot::hal::edge_timer* qtr_ptrs[drivers::k_line_channels]{};
+    for (uint8_t i = 0u; i < drivers::k_line_channels; ++i) {
+        qtr_ok = s_qtr_edge[i].init_edge_irq(pins::qtr_gpio[i], true) && qtr_ok;
+        qtr_ptrs[i] = &s_qtr_edge[i];
+    }
+    qtr_ok = qtr_ok && s_line.init(&s_qtr_pins, qtr_ptrs, drivers::k_line_channels);
+    if (!qtr_ok) ESP_LOGE(k_tag, "QTR line sensor init failed");
+
     const bool motors_ok = pwm_ok && s_motors.init(&s_pwm_left, &s_pwm_right, &s_dir_req, &s_dir_applied);
     const bool enc_ok = pcnt_ok && s_encoders.init(&s_pcnt_left, &s_pcnt_right, nullptr);
     if (motors_ok) {
@@ -73,8 +86,8 @@ bool init_hardware() {
         s_motors.set_reverse_threshold(tuning::motor_reverse_volts);
     }
 
-    ESP_LOGI(k_tag, "init: abort=%d i2c=%d expander=%d pwm=%d pcnt=%d motors=%d encoders=%d sonar=%d", abort_ok,
-             i2c_ok, exp_ok, pwm_ok, pcnt_ok, motors_ok, enc_ok, sonar_ok);
+    ESP_LOGI(k_tag, "init: abort=%d i2c=%d expander=%d pwm=%d pcnt=%d motors=%d encoders=%d sonar=%d qtr=%d",
+             abort_ok, i2c_ok, exp_ok, pwm_ok, pcnt_ok, motors_ok, enc_ok, sonar_ok, qtr_ok);
     return abort_ok && exp_ok && motors_ok && enc_ok && sonar_ok;
 }
 }  // namespace perabot::app

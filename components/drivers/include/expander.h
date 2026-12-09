@@ -22,11 +22,12 @@ public:
     static constexpr uint8_t k_right_in1_mask = config::pins::mcp_right_in1_bit;
     static constexpr uint8_t k_right_in2_mask = config::pins::mcp_right_in2_bit;
 
-    bool init(register_bus* bus, uint8_t addr, uint8_t iodira_mask = 0xC0u, uint8_t iodirb_mask = 0xC3u) noexcept;
+    bool init(register_bus* bus, uint8_t addr, uint8_t iodira_mask = 0x80u, uint8_t iodirb_mask = 0xC3u) noexcept;
     void step(uint64_t now_us) noexcept;
 
     bool set_trigger(uint8_t sonar_idx, bool high) noexcept;
     bool set_stby(bool enabled) noexcept;
+    bool set_qtr_led(bool on) noexcept;  // A6 QTR LEDON (off from init)
     bool apply_direction(const core::dir_request& req,
                          core::dir_applied& applied_out,
                          uint64_t now_us) noexcept;
@@ -44,7 +45,7 @@ private:
 
     register_bus* bus_{nullptr};
     uint8_t addr_{0x20u};
-    uint8_t iodira_mask_{0xC0u};
+    uint8_t iodira_mask_{0x80u};
     uint8_t iodirb_mask_{0xC3u};
 
     uint8_t shadow_porta_{0u};
