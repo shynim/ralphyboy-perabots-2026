@@ -4,3 +4,5 @@ sdkconfig.wifi
 telem_logs/
 apps/*/partitions.csv
 refs/
+__pycache__/
+*.exe

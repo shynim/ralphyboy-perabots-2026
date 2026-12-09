@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./sdkconfig)",
+      "Read(./sdkconfig.debug)",
+      "Read(./sdkconfig.old)",
+      "Read(./sdkconfig.wifi)",
+      "Read(./build/**)",
+      "Read(./build_debug/**)",
+      "Read(./apps/*/build/**)",
+      "Read(./**/*.exe)",
+      "Read(./**/__pycache__/**)",
+      "Read(./refs/codebases/**)"
+    ]
+  }
+}
