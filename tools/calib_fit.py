@@ -41,7 +41,10 @@ def load(folder):
     rows = []
     with open(path, newline="") as f:
         for r in csv.DictReader(f):
-            rows.append({k: (float(v) if k != "source" else v) for k, v in r.items()})
+            d = {k: (float(v) if k not in ("source", "src") else v) for k, v in r.items()}
+            if "t_s" not in d:  # the dashboard's CSV has t_us (telem_rx.py: t_s)
+                d["t_s"] = d["t_us"] * 1e-6
+            rows.append(d)
     rows.sort(key=lambda r: r["t_s"])
     return path, rows
 
@@ -123,6 +126,7 @@ def main():
     ap.add_argument("--track-mm", type=float, default=123.0, help="geometry.h wheel_track_m the run used, mm")
     ap.add_argument("--wheel-left-mm", type=float, default=43.17, help="geometry.h wheel_diameter_left_m, mm")
     ap.add_argument("--wheel-right-mm", type=float, default=43.82, help="geometry.h wheel_diameter_right_m, mm")
+    ap.add_argument("--json", action="store_true", help="also print one 'FIT_JSON {...}' line (the dashboard reads it)")
     args = ap.parse_args()
 
     folder = args.log or newest_log(args.logs)
@@ -190,6 +194,12 @@ def main():
     print(f"  wheel_diameter_right_m = {dr_mm / 1000:.5f}f;")
     print(f"  wheel_diameter_m = {0.5 * (dl_mm + dr_mm) / 1000:.5f}f;   // mean")
     print(f"  wheel_track_m = {b:.4f}f;")
+    if args.json:
+        import json
+        print("FIT_JSON " + json.dumps({
+            "taped": bool(args.measured_m and fwd), "yaw_sign_ok": yaw_sign > 0, "scale_l": kl, "scale_r": kr,
+            "params": {"wheel_diameter_left_m": round(dl_mm / 1000, 6), "wheel_diameter_right_m": round(dr_mm / 1000, 6),
+                       "wheel_track_m": round(b, 5)}}))
 
 
 if __name__ == "__main__":

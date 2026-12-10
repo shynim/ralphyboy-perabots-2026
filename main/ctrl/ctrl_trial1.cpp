@@ -374,7 +374,7 @@ void ctrl_loop::start_run() noexcept {
     g.x_m = geometry::trial1_start_guess_x_m;
     g.y_m = geometry::trial1_start_guess_y_m;
     g.angle_rad = geometry::trial1_start_guess_angle_rad;
-    s_est.init(g, geometry::wheel_track_m, g.angle_rad - imu_.yaw_rad, 0.0f);
+    s_est.init(g, s_drive_now.track_m, g.angle_rad - imu_.yaw_rad, 0.0f);
     s_hist.clear();
     s_driving.store(false);
     s_collect.store(false);
@@ -418,7 +418,7 @@ void ctrl_loop::run_phases() noexcept {
             p.x_m = lr.x_m;
             p.y_m = lr.y_m;
             p.angle_rad = lr.angle_rad;
-            s_est.init(p, geometry::wheel_track_m, lr.angle_rad - imu_.yaw_rad, 0.0f);
+            s_est.init(p, s_drive_now.track_m, lr.angle_rad - imu_.yaw_rad, 0.0f);
             s_hist.clear();
             prev_yaw_rad_ = lr.angle_rad;
             localised_ = true;

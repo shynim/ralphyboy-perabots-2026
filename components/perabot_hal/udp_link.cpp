@@ -28,6 +28,7 @@ constexpr uint8_t k_beacon_magic[4] = {'P', 'B', 'T', 'B'};
 constexpr uint8_t k_query_magic[4] = {'P', 'B', 'T', 'Q'};
 constexpr uint8_t k_query_reply[4] = {'P', 'B', 'T', 'I'};
 constexpr uint8_t k_hello_magic[4] = {'P', 'B', 'T', 'H'};
+constexpr uint8_t k_cmd_magic[4] = {'P', 'B', 'T', 'C'};
 constexpr const char* k_tag = "udp_link";
 
 void on_wifi_event(void* arg, esp_event_base_t base, int32_t id, void* data) {
@@ -127,6 +128,15 @@ void EspUdpLink::handle_hello(uint32_t peer_ip, uint16_t peer_port, uint64_t now
     peer_ready_ = true;
 }
 
+size_t EspUdpLink::take_command(uint8_t (&out)[k_cmd_max_bytes]) noexcept {
+    if (cmd_count_ == 0u) return 0u;
+    const size_t len = cmd_len_[cmd_head_];
+    std::memcpy(out, cmd_buf_[cmd_head_], len);
+    cmd_head_ = (cmd_head_ + 1u) % k_cmd_slots;
+    --cmd_count_;
+    return len;
+}
+
 void EspUdpLink::poll(uint64_t now_us) noexcept {
     if (!initialized_) {
         return;
@@ -166,9 +176,9 @@ void EspUdpLink::poll(uint64_t now_us) noexcept {
         ESP_LOGI(k_tag, "got IP " IPSTR ", waiting for tools/telem_rx.py", IP2STR(&ip));
     }
 
-    // Drain hellos (non-blocking; at most a few per poll).
-    for (int i = 0; i < 4; ++i) {
-        uint8_t rx[16];
+    // Drain hellos and commands (non-blocking; at most a few per poll).
+    for (int i = 0; i < 6; ++i) {
+        uint8_t rx[k_cmd_max_bytes];
         sockaddr_in from{};
         socklen_t from_len = sizeof(from);
         const int n = lwip_recvfrom(sock_, rx, sizeof(rx), MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&from),
@@ -183,6 +193,15 @@ void EspUdpLink::poll(uint64_t now_us) noexcept {
                 ESP_LOGI(k_tag, "PC " IPSTR " connected", IP2STR(&pip));
             }
             handle_hello(from.sin_addr.s_addr, ntohs(from.sin_port), now_us);
+        } else if ((n == 16 || n == 48) && std::memcmp(rx, k_cmd_magic, 4) == 0 && peer_ready_ &&
+                   from.sin_addr.s_addr == peer_ip_) {
+            if (cmd_count_ < k_cmd_slots) {  // full: dropped, the PC resends until it gets the ack
+                const size_t slot = (cmd_head_ + cmd_count_) % k_cmd_slots;
+                std::memcpy(cmd_buf_[slot], rx, static_cast<size_t>(n));
+                cmd_len_[slot] = static_cast<uint8_t>(n);
+                ++cmd_count_;
+            }
+            last_hello_us_ = now_us;
         } else if (n >= 4 && std::memcmp(rx, k_query_magic, 4) == 0) {
             (void)lwip_sendto(sock_, k_query_reply, sizeof(k_query_reply), 0, reinterpret_cast<sockaddr*>(&from),
                               from_len);

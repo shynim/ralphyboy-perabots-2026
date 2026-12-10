@@ -49,6 +49,16 @@ done + 0.4 s), hold 1 = back to choose. Hold 2 = end. No arm driver yet.
 
 **Trial 1 frame:** origin at the START square's outer corner. x runs across the field (the door is in the x = 1.22 wall); y runs along it (2.44 m).
 
+## Drive calibration from the dashboard (10 Dec, not yet run on the robot)
+Wheel diameters L / R, track, wheel_pi ks kv ka kp ki are no longer fixed at build time: `common/drive_cal.*` holds them
+(defaults = geometry.h / tuning.h). TELEM loads NVS blob `drive_cal` at boot (both builds) and answers the dashboard's
+param commands (ids 240-247, PBTC via `EspUdpLink::take_command`); CTRL applies a new set only while idle
+(`ctrl_drive.cpp drive_tick`: encoders, wheel_pi, primitives, estimator). `ctrl_drive.cpp` also runs the old benches
+as phase `drive_bench` (29) on request: 1 motor ID (16 open-loop steps, record 8), 2 odometry (2 spins x4, 1 m fwd,
+1 m back with Next stops, record 10). Stops on dashboard ABORT, the ABORT button, no dashboard ~4 s, a motor fault.
+Robot-Dashboard Calibrate tab: Start -> moves -> bridge runs tools/motor_fit.py / calib_fit.py (`--json`) on the bench's
+rows -> Apply (RAM) -> Save (NVS). Order: odometry first (Km is in m/s). motor_fit's kp = 0.25 x Kd at Td = Tm.
+
 ## Task 3 (Trial 3, the Nine-Point Board)
 
 **Rulebook** (pp. 4, 13-14, figures 1/4/8): board 92 across x 122 deep, cells 30 x 40 (from the entrance), pieces at

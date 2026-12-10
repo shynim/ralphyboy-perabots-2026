@@ -32,9 +32,9 @@ def load(path):
         path = os.path.join(path, "motor_id.csv")
     rows = []
     with open(path, newline="") as f:
-        for r in csv.DictReader(f):
+        for r in csv.DictReader(f):  # telem_rx.py CSV has t_s, the dashboard's t_us
             rows.append({
-                "t": float(r["t_s"]), "run": int(r["run"]), "phase": int(r["phase"]),
+                "t": float(r["t_s"]) if "t_s" in r else float(r["t_us"]) * 1e-6, "run": int(r["run"]), "phase": int(r["phase"]),
                 "cl": int(r["count_left"]), "cr": int(r["count_right"]),
                 "v": float(r["volts_left"]), "dl": float(r["duty_left"]), "dr": float(r["duty_right"]),
             })
@@ -117,6 +117,9 @@ def main():
     ap.add_argument("--steady", type=float, default=0.3, help="steady-state window at the end of a run, s")
     ap.add_argument("--fit-window", type=float, default=0.6, help="Tm fit uses the first N s after the step")
     ap.add_argument("--tm-max-volts", type=float, default=4.0, help="Tm from runs at or below this (slip above)")
+    ap.add_argument("--kp-scale", type=float, default=0.25,
+                    help="wheel_pi kp = this x Harrison's Kd at Td = Tm (4b-2: x1 oscillated at ~20 Hz, x0.25 chosen)")
+    ap.add_argument("--json", action="store_true", help="also print one 'FIT_JSON {...}' line (the dashboard reads it)")
     ap.add_argument("--plot", action="store_true", help="plot speed curves with the fitted model (matplotlib)")
     args = ap.parse_args()
 
@@ -186,6 +189,17 @@ def main():
     for label, td in (("Td = Tm  ", tm), ("Td = Tm/2", tm / 2.0)):
         kp_pos, kd_pos = pd_gains(km, tm, td)
         print(f"  {label}: PD Kp {kp_pos:8.2f} V/m  Kd {kd_pos:6.3f} V.s/m   ->  wheel_pi kp = {kd_pos:.3f}  ki = {kp_pos:.2f}")
+
+    kp_pos, kd_pos = pd_gains(km, tm, tm)
+    print(f"\nsuggested (Td = Tm, kp x{args.kp_scale:g}): ks {bias:.3f}  kv {1.0 / km:.3f}  ka {tm / km:.4f}"
+          f"  kp {args.kp_scale * kd_pos:.2f}  ki {kp_pos:.0f}")
+    if args.json:
+        import json
+        print("FIT_JSON " + json.dumps({
+            "km": km, "bias": bias, "tm": tm, "km_spread": spread,
+            "params": {"wheel_ff_ks": round(bias, 4), "wheel_ff_kv": round(1.0 / km, 4),
+                       "wheel_ff_ka": round(tm / km, 4), "wheel_pi_kp": round(args.kp_scale * kd_pos, 3),
+                       "wheel_pi_ki": round(kp_pos, 1)}}))
 
     if args.plot:
         plot(results, groups, args)

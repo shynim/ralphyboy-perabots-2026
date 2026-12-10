@@ -15,6 +15,15 @@ extern perabot::control::wheel_pi s_pi_right;
 extern perabot::control::primitives s_prim;
 extern perabot::estimation::pose_estimator s_est;
 
+// The drive calibration CTRL uses now (drive_cal.h; applied while idle, ctrl_task.cpp). CTRL only.
+extern drive_cal s_drive_now;
+inline float m_per_count_l() noexcept {
+    return core::k_pi * s_drive_now.wheel_d_left_m / geometry::encoder_cpr_left;
+}
+inline float m_per_count_r() noexcept {
+    return core::k_pi * s_drive_now.wheel_d_right_m / geometry::encoder_cpr_right;
+}
+
 // CTRL's own track (trial frame), a point every k_trail_step_m: the way back is known free (ctrl_trial1.cpp).
 void trail_clear();
 void trail_add(const core::pose& p);
@@ -67,6 +76,14 @@ private:
     void run_phases() noexcept;
     void take_plans() noexcept;
     void next_step() noexcept;
+
+    // ---- drive calibration from the dashboard (ctrl_drive.cpp): new values while idle, motor ID / odometry benches
+    bool drive_tick() noexcept;  // true = a bench owns this tick (the rest of the loop is skipped)
+    void drive_cal_apply(const drive_cal& c) noexcept;  // ctrl_task.cpp
+    void drive_bench_start(uint8_t kind) noexcept;
+    void drive_bench_end(const char* why) noexcept;
+    void drive_motor_id() noexcept;
+    void drive_odometry() noexcept;
 
     // ---- calibration 1: colour sensor (ctrl_calib.cpp)
     void calib_start() noexcept;
@@ -165,6 +182,10 @@ private:
 
     // Select while idle: button 2 taps = task, hold = start it; button 1 taps = calibration, hold = enter it.
     uint8_t task_sel_ = 0u;            // 0 none (power-on), 1..3 picked by button 2 taps
+    uint32_t drive_cal_crc_ = 0u;       // the drive_cal applied (0 = header defaults from init)
+    uint32_t drive_req_seen_ = 0u;
+    uint32_t drive_next_seen_ = 0u;
+    uint32_t drive_abort_seen_ = 0u;
     uint8_t calib_sel_ = 0u;           // 0 none, 1 = colour, 2 = line
     uint32_t taps_seen_ = 0u;
     uint32_t holds_seen_ = 0u;

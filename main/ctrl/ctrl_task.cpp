@@ -13,6 +13,7 @@ perabot::control::wheel_pi s_pi_left;
 perabot::control::wheel_pi s_pi_right;
 perabot::control::primitives s_prim;
 perabot::estimation::pose_estimator s_est;
+drive_cal s_drive_now = drive_cal_defaults();
 
 namespace {
 
@@ -20,11 +21,11 @@ ctrl_loop s_ctrl;  // static, not on the 4 KB task stack
 
 perabot::control::wheel_pi_gains wheel_gains() {
     perabot::control::wheel_pi_gains g{};
-    g.kp = tuning::wheel_pi_kp;
-    g.ki = tuning::wheel_pi_ki;
-    g.ks_v = tuning::wheel_ff_ks;
-    g.kv_v_per_mps = tuning::wheel_ff_kv;
-    g.ka_v_per_mps2 = tuning::wheel_ff_ka;
+    g.kp = s_drive_now.pi_kp;
+    g.ki = s_drive_now.pi_ki;
+    g.ks_v = s_drive_now.ff_ks;
+    g.kv_v_per_mps = s_drive_now.ff_kv;
+    g.ka_v_per_mps2 = s_drive_now.ff_ka;
     g.max_volts = tuning::motor_rail_volts;
     g.max_integrator_volts = tuning::wheel_pi_max_integrator_volts;
     g.reverse_freeze_s = tuning::wheel_pi_reverse_freeze_s;
@@ -34,7 +35,7 @@ perabot::control::wheel_pi_gains wheel_gains() {
 // As the 5b path bench, except the turn rate (mapping needs <= 1 rad/s).
 perabot::control::primitive_config primitive_cfg() {
     perabot::control::primitive_config c{};
-    c.track_width_m = geometry::wheel_track_m;
+    c.track_width_m = s_drive_now.track_m;
     c.max_linear_mps = tuning::max_wheel_speed_mps;
     c.max_angular_radps = k_turn_radps;
     c.linear_accel_mps2 = tuning::max_accel_mps2;
@@ -109,11 +110,23 @@ void ctrl_loop::init() noexcept {
     holds_seen_ = s_btn2_holds.load();
     holds1_seen_ = s_btn1_holds.load();
     btn1_taps_seen_ = s_btn1_taps.load();
+    drive_req_seen_ = s_drive_bench_req.load();
+    drive_next_seen_ = s_drive_bench_next.load();
+    drive_abort_seen_ = s_drive_bench_abort.load();
+    drive_cal_apply(s_drive_now);  // header defaults until TELEM's NVS load arrives (drive_tick)
+}
+
+// New drive calibration (idle only): wheel sizes into the encoders and the estimator, gains into wheel_pi, the
+// track into the primitives and the estimator.
+void ctrl_loop::drive_cal_apply(const drive_cal& c) noexcept {
+    s_drive_now = c;
+    drive_cal_crc_ = drive_cal_crc(c);
+    s_encoders.set_wheel_diameters(c.wheel_d_left_m, c.wheel_d_right_m);
     s_pi_left.set_gains(wheel_gains());
     s_pi_right.set_gains(wheel_gains());
     s_prim.set_config(primitive_cfg());
-    s_est.init(core::pose{}, geometry::wheel_track_m, 0.0f, 0.0f);
-    s_est.set_wheel_scale(k_m_per_count_l, k_m_per_count_r);
+    s_est.init(core::pose{}, c.track_m, 0.0f, 0.0f);
+    s_est.set_wheel_scale(m_per_count_l(), m_per_count_r());
 }
 
 void ctrl_loop::tick(uint64_t now_us, uint64_t period_us) noexcept {
@@ -126,6 +139,10 @@ void ctrl_loop::tick(uint64_t now_us, uint64_t period_us) noexcept {
 
     sense();           // encoders, IMU -> pose (+ history, track)
     check_abort();     // ABORT button -> halted
+    if (drive_tick()) {  // idle: new drive calibration; a dashboard drive bench owns the motors
+        publish();
+        return;
+    }
     sequence();        // task select when idle, else the run's timed / answered phase changes
     take_plans();      // ask PLAN, take its paths
     step_primitive();  // the running move -> wheel speeds
@@ -250,8 +267,8 @@ void ctrl_loop::drive_wheels() noexcept {
     const float slow = (ph_ == bench_phase::drive) ? slow_f_ : 1.0f;
     t_.tgt_l = t_.running ? slow * t_.po.target.left_speed_mps : 0.0f;
     t_.tgt_r = t_.running ? slow * t_.po.target.right_speed_mps : 0.0f;
-    const float pos_l_m = static_cast<float>(ws.left_count) * k_m_per_count_l;
-    const float pos_r_m = static_cast<float>(ws.right_count) * k_m_per_count_r;
+    const float pos_l_m = static_cast<float>(ws.left_count) * m_per_count_l();
+    const float pos_r_m = static_cast<float>(ws.right_count) * m_per_count_r();
     float volts_l = 0.0f;
     float volts_r = 0.0f;
     if (t_.running) {
@@ -281,7 +298,8 @@ void ctrl_loop::publish() noexcept {
     const core::pose& pose = t_.pose;
     const bench_phase ph = ph_;
     // The robot's track for map_view / path_check (path.csv), every tick of a run.
-    if (ph != bench_phase::waiting && ph != bench_phase::done && ph != bench_phase::halted) {
+    if (ph != bench_phase::waiting && ph != bench_phase::done && ph != bench_phase::halted &&
+        ph != bench_phase::drive_bench) {
         const perabot::control::path_track_output& tr = s_prim.path_track();
         core::telem_path_sample m{};
         m.step = static_cast<uint16_t>(run_);

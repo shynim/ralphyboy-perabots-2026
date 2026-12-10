@@ -4,6 +4,8 @@ idf_component_register(
     "app_main.cpp"
     "common/shared.cpp"
     "common/board.cpp"
+    "common/drive_cal.cpp"
+    "ctrl/ctrl_drive.cpp"
     "ctrl/ctrl_task.cpp"
     "ctrl/ctrl_trial1.cpp"
     "ctrl/ctrl_servo.cpp"

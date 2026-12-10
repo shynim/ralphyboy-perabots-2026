@@ -31,7 +31,7 @@ void ctrl_loop::maze_start() noexcept {
     g.x_m = geometry::trial1_goal_x_m;
     g.y_m = geometry::trial1_goal_y_m;
     g.angle_rad = 0.0f;
-    s_est.init(g, geometry::wheel_track_m, g.angle_rad - imu_.yaw_rad, 0.0f);
+    s_est.init(g, s_drive_now.track_m, g.angle_rad - imu_.yaw_rad, 0.0f);
     s_hist.clear();
     prev_yaw_rad_ = g.angle_rad;
     localised_ = true;  // pose records to the dashboard
@@ -161,7 +161,7 @@ void ctrl_loop::maze_take_lock() noexcept {
         p.x_m = m.pivot_x_m + c * dx - s * dy;
         p.y_m = m.pivot_y_m + s * dx + c * dy;
         p.angle_rad = core::wrap_angle_rad(cur.angle_rad + m.rot_rad);
-        s_est.init(p, geometry::wheel_track_m, p.angle_rad - imu_.yaw_rad, 0.0f);
+        s_est.init(p, s_drive_now.track_m, p.angle_rad - imu_.yaw_rad, 0.0f);
         s_hist.clear();
         prev_yaw_rad_ = p.angle_rad;
     }

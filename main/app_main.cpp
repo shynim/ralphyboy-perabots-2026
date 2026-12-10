@@ -17,6 +17,7 @@ extern "C" void app_main(void) {
     s_colour_mbox.set_critical_hooks(crit_enter, crit_exit, &s_mux);
     s_colour_refs_mbox.set_critical_hooks(crit_enter, crit_exit, &s_mux);
     s_exit_mbox.set_critical_hooks(crit_enter, crit_exit, &s_mux);
+    s_drive_cal_mbox.set_critical_hooks(crit_enter, crit_exit, &s_mux);
     for (size_t i = 0u; i < k_sonars; ++i) {
         s_sonar_mm[i].store(0u);
         s_sonar_ms[i].store(0u);

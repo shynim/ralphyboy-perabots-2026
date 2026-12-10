@@ -22,6 +22,7 @@
 #include "colour.h"
 #include "tiles.h"
 #include "corner_fit.h"
+#include "drive_cal.h"
 #include "cube_complete.h"
 #include "encoders.h"
 #include "escape.h"
@@ -84,7 +85,8 @@ enum class bench_phase : uint8_t {
     line_follow = 25, // task 3: following the line (stops on the centre of a junction / at an end)
     line_turn = 26,   // task 3: turning on a junction, or sweeping to find the line again
     pick_move = 27,   // task 3: pickup move (back off, turn 180, reverse onto the piece)
-    pick_arm = 28     // task 3: pickup arm step (lower + open, grip, lift)
+    pick_arm = 28,    // task 3: pickup arm step (lower + open, grip, lift)
+    drive_bench = 29  // dashboard drive calibration bench (ctrl_drive.cpp): motor ID or odometry
 };
 
 // confirm / refused blink index 0 (tasks); calib_confirm / calib_refused blink index 1 (calibrations).
@@ -312,6 +314,13 @@ struct arm_positions {
 inline constexpr uint32_t k_arm_positions_magic = 0x324D5241u;  // "ARM2" (9 Dec: the ARM1 blob is ignored = reset)
 extern core::mailbox<arm_positions> s_arm_mbox;  // TELEM (NVS at boot) / CTRL (calibration) -> CTRL
 extern std::atomic<uint32_t> s_arm_save_req;     // CTRL -> TELEM: save s_arm_mbox to NVS
+// Drive calibration (drive_cal.h) and the dashboard's drive benches (debug build, Calibrate tab).
+extern core::mailbox<drive_cal> s_drive_cal_mbox;  // TELEM (NVS at boot, dashboard) -> CTRL: applied while idle
+extern std::atomic<uint32_t> s_drive_bench_req;    // TELEM -> CTRL: (count << 4) | kind (1 motor ID, 2 odometry)
+extern std::atomic<uint32_t> s_drive_bench_next;   // TELEM -> CTRL: "next" presses (odometry: after the tape)
+extern std::atomic<uint32_t> s_drive_bench_abort;  // TELEM -> CTRL: stop the bench now
+extern std::atomic<uint8_t> s_drive_bench_kind;    // CTRL -> TELEM: the running bench, 0 none
+extern std::atomic<bool> s_pc_alive;               // TELEM -> CTRL: the dashboard is connected (bench dead man)
 extern std::atomic<uint8_t> s_calib_sel;       // CTRL -> TELEM: the picked calibration (LED index 1), 0 none
 extern std::atomic<uint32_t> s_calib_led;       // CTRL -> TELEM: index 1 status in a calibration (0 = the calibration colour)
 extern std::atomic<bool> s_maze_on;              // CTRL -> PERCEPT: Trial 2 maze lock + evidence

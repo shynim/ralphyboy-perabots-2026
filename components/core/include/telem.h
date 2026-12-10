@@ -34,6 +34,9 @@ enum class telem_record_type : uint8_t {
     lidar_points = 14,
     lidar_raw = 15,   // sensor-trust calibration: every LiDAR point as the sensor gave it
     pose = 37,        // Robot-Dashboard PROTOCOL.md numbers (its Map tab draws these)
+    param_value = 40, // dashboard parameters (debug build): drive calibration values, see main/common/drive_cal
+    nvs_status = 41,
+    cmd_ack = 42,
     map_grid = 47,
     maze_cells = 48,  // Trial 2: what the robot believes about the maze cells
 };
@@ -418,6 +421,44 @@ struct telem_pose {
     uint32_t reserved[4];
 };
 static_assert(sizeof(telem_pose) == config::tuning::log_payload_bytes, "pose must fill the payload");
+
+// record_type 40: one parameter as the robot holds it in RAM. flags b0 = RAM differs from NVS, b1 = a set was
+// refused (out of range). req_seq = the command it answers (0 = unasked).
+struct telem_param_value {
+    uint16_t param_id;
+    uint8_t flags;
+    uint8_t reserved0;
+    float value;
+    uint32_t req_seq;
+    uint32_t param_count;
+    uint32_t reserved[8];
+};
+static_assert(sizeof(telem_param_value) == config::tuning::log_payload_bytes, "param value must fill the payload");
+
+// record_type 41: the parameter blob in NVS. last_result 0 saved, 1 unchanged, 2 refused (robot busy), 3 error,
+// 4 loaded. dirty = RAM differs from NVS.
+struct telem_nvs_status {
+    uint32_t blob_crc;
+    uint16_t blob_version;
+    uint8_t last_result;
+    uint8_t dirty;
+    uint32_t write_count;
+    uint32_t req_seq;
+    uint32_t ram_crc;
+    uint32_t reserved[7];
+};
+static_assert(sizeof(telem_nvs_status) == config::tuning::log_payload_bytes, "nvs status must fill the payload");
+
+// record_type 42: the answer to one PBTC command. result 0 ok, 1 refused (robot busy), 2 unknown param,
+// 3 out of range, 4 bad command, 5 busy (a bench runs).
+struct telem_cmd_ack {
+    uint32_t req_seq;
+    uint8_t cmd;
+    uint8_t result;
+    uint16_t reserved0;
+    uint32_t reserved[10];
+};
+static_assert(sizeof(telem_cmd_ack) == config::tuning::log_payload_bytes, "cmd ack must fill the payload");
 
 // record_type 47: the occupancy grid in 128-cell chunks, 2 bits per cell: 0 unknown, 1 free, 2 occupied (LiDAR),
 // 3 inferred (occupied by cube completion or seen only by the ultrasonics). Cell n = row * cols + col, row 0 at

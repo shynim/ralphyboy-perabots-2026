@@ -45,6 +45,10 @@ public:
     udp_link_stats stats() const noexcept override;
 
     bool has_ip() const noexcept { return got_ip_.load(std::memory_order_acquire); }
+    // Dashboard commands ("PBTC", 16 or 48 B) from the connected PC, queued by poll(). Call from the task that polls.
+    // Returns the length (0 = none) and copies it to out.
+    static constexpr size_t k_cmd_max_bytes = 48u;
+    size_t take_command(uint8_t (&out)[k_cmd_max_bytes]) noexcept;
     uint32_t ip_addr() const noexcept { return ip_addr_.load(std::memory_order_relaxed); }  // network order
 
     // Host-test hooks (no effect on the ESP build).
@@ -67,6 +71,11 @@ private:
     uint64_t last_hello_us_ = 0ull;
     uint64_t last_beacon_us_ = 0ull;
     uint64_t last_rssi_us_ = 0ull;
+    static constexpr size_t k_cmd_slots = 4u;
+    uint8_t cmd_buf_[k_cmd_slots][k_cmd_max_bytes]{};
+    uint8_t cmd_len_[k_cmd_slots]{};
+    size_t cmd_head_ = 0u;  // next to take
+    size_t cmd_count_ = 0u;
     uint32_t frames_sent_ = 0u;
     uint32_t send_fail_ = 0u;
     int32_t rssi_dbm_ = 0;

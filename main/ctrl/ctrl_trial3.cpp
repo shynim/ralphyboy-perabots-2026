@@ -42,7 +42,7 @@ void ctrl_loop::board_start() noexcept {
     use_board_limits(true);
     post_led_event(led_event::confirm);
     core::pose g{};
-    s_est.init(g, geometry::wheel_track_m, g.angle_rad - imu_.yaw_rad, 0.0f);
+    s_est.init(g, s_drive_now.track_m, g.angle_rad - imu_.yaw_rad, 0.0f);
     s_hist.clear();
     prev_yaw_rad_ = g.angle_rad;
     localised_ = true;  // pose records to the dashboard

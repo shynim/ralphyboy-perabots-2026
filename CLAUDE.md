@@ -38,6 +38,8 @@ Layers call downward only: mission → planning → perception/estimation/contro
 - **Arm** (9 Dec): calibration 3: choose (tap 2) set 5 positions -> NVS "arm_cal" / test, tap 1 = go (README). Servos soft (no pulses) everywhere except arm set / test (user rule; `arm_servo_tick` every tick), moves glide 400 us/s. Defaults reset to 1500 (ARM2: old blob ignored); grip servo stopped following commands 9 Dec (hardware?). Not yet run.
 - **Task 3** (9 Dec): full run works on the robot (10 Dec): pickup, grid, place, END (planning/board_solver program, perception line_events); clues from a test set (app_config), Task 2 NVS handover not done. Not yet robot-run: off-centre corner fallback, lost-line sweep, place (snap open, close + lift up once clear). Slow grip = servo power / hardware (code commands are fast, logs). Servos powered in Task 3 (user ok).
 
+- **Drive calibration** (10 Dec): wheels L/R, track, wheel_pi ks kv ka kp ki now runtime (`main/common/drive_cal`, NVS "drive_cal", header values = defaults), recalibrated from the dashboard Calibrate tab (motor ID + odometry benches in `ctrl/ctrl_drive.cpp`, fits = tools/motor_fit.py / calib_fit.py via the bridge). Not yet run on the robot (README).
+
 ## Hardware facts (values in config headers)
 - TB6612 A = right, B = left; left encoder negative forward; cpr 1430; 8 V rail; N20. Motor ID Km 0.120 m/s/V, bias 0.78 V, Tm 118 ms; wheel_pi kp 14.5 ki 2268.
 - Wheels L 43.17 / R 43.82 mm, track 121.2 (recalibrate: tape 123); `imu_yaw_sign -1`, BNO085 heading trusted.

@@ -73,6 +73,162 @@ void print_record(const core::log_record& rec) {
     }
 }
 
+// ---------------------------------------------------------------- dashboard commands (debug build)
+// PBTC from Robot-Dashboard (PROTOCOL.md): the drive calibration parameters (ids 240-247, RAM -> NVS on save)
+// and the drive benches. Only while the robot is idle (s_ota_allow): no external commands during a run.
+enum : uint8_t {
+    k_cmd_get_all = 1, k_cmd_set = 2, k_cmd_save = 3, k_cmd_revert = 4, k_cmd_defaults = 5, k_cmd_abort = 10,
+    k_cmd_drive_bench = 14, k_cmd_drive_next = 15,
+};
+enum : uint8_t { k_ack_ok = 0, k_ack_refused = 1, k_ack_unknown_param = 2, k_ack_range = 3, k_ack_bad = 4,
+                 k_ack_busy = 5 };
+enum : uint8_t { k_nvs_saved = 0, k_nvs_unchanged = 1, k_nvs_refused = 2, k_nvs_error = 3, k_nvs_loaded = 4 };
+
+struct drive_params {
+    drive_cal ram{};         // what CTRL is told to use
+    drive_cal saved{};       // what NVS holds (defaults when nothing is stored)
+    uint32_t write_count = 0u;
+    uint8_t last_result = k_nvs_loaded;
+    uint32_t seen_seq[8]{};  // recent command seqs and their acks (a resent command is not applied twice)
+    uint8_t seen_cmd[8]{};
+    uint8_t seen_res[8]{};
+    size_t seen_next = 0u;
+};
+drive_params s_dp;
+
+void push_ack(uint64_t now_us, uint32_t seq, uint8_t cmd, uint8_t result) {
+    core::telem_cmd_ack a{};
+    a.req_seq = seq;
+    a.cmd = cmd;
+    a.result = result;
+    (void)s_ch_telem.push(now_us, core::telem_record_type::cmd_ack, &a, sizeof(a));
+}
+
+void push_param(uint64_t now_us, size_t i, uint32_t seq, bool refused) {
+    core::telem_param_value v{};
+    v.param_id = k_drive_param_defs[i].id;
+    const float ram = *drive_param(s_dp.ram, i);
+    v.flags = static_cast<uint8_t>((ram != *drive_param(s_dp.saved, i) ? 1u : 0u) | (refused ? 2u : 0u));
+    v.value = ram;
+    v.req_seq = seq;
+    v.param_count = k_drive_params;
+    (void)s_ch_telem.push(now_us, core::telem_record_type::param_value, &v, sizeof(v));
+}
+
+void push_nvs(uint64_t now_us, uint32_t seq) {
+    core::telem_nvs_status n{};
+    n.blob_crc = drive_cal_crc(s_dp.saved);
+    n.blob_version = 1u;
+    n.last_result = s_dp.last_result;
+    n.ram_crc = drive_cal_crc(s_dp.ram);
+    n.dirty = (n.ram_crc != n.blob_crc) ? 1u : 0u;
+    n.write_count = s_dp.write_count;
+    n.req_seq = seq;
+    (void)s_ch_telem.push(now_us, core::telem_record_type::nvs_status, &n, sizeof(n));
+}
+
+void use_ram_params() {
+    drive_cal_seal(s_dp.ram);
+    s_drive_cal_mbox.write(s_dp.ram);
+}
+
+// One command -> its effect + ack. nvs_ready: TELEM's store (saves happen here, never in CTRL).
+uint8_t run_command(uint64_t now_us, const uint8_t* b, size_t len, bool& nvs_ready) {
+    uint32_t seq = 0u;
+    uint16_t pid = 0u;
+    float value = 0.0f;
+    std::memcpy(&seq, b + 4, 4);
+    const uint8_t cmd = b[8];
+    std::memcpy(&pid, b + 10, 2);
+    std::memcpy(&value, b + 12, 4);
+    (void)len;
+    const bool idle = s_ota_allow.load() && s_drive_bench_kind.load() == 0u;
+    switch (cmd) {
+        case k_cmd_get_all:
+            for (size_t i = 0u; i < k_drive_params; ++i) push_param(now_us, i, seq, false);
+            push_nvs(now_us, seq);
+            return k_ack_ok;
+        case k_cmd_set: {
+            const int i = drive_param_index(pid);
+            if (i < 0) return k_ack_unknown_param;
+            if (!idle) return s_drive_bench_kind.load() != 0u ? k_ack_busy : k_ack_refused;
+            const drive_param_def& d = k_drive_param_defs[i];
+            if (!(value >= d.min && value <= d.max)) {
+                push_param(now_us, static_cast<size_t>(i), seq, true);
+                return k_ack_range;
+            }
+            *drive_param(s_dp.ram, static_cast<size_t>(i)) = value;
+            use_ram_params();
+            push_param(now_us, static_cast<size_t>(i), seq, false);
+            push_nvs(now_us, seq);
+            return k_ack_ok;
+        }
+        case k_cmd_save: {
+            if (!idle) {
+                s_dp.last_result = k_nvs_refused;
+            } else if (drive_cal_crc(s_dp.ram) == drive_cal_crc(s_dp.saved)) {
+                s_dp.last_result = k_nvs_unchanged;  // no flash write
+            } else {
+                drive_cal c = s_dp.ram;
+                drive_cal_seal(c);
+                const bool ok = (nvs_ready || (nvs_ready = s_nvs.init("perabot"))) &&
+                                s_nvs.save_blob("drive_cal", &c, sizeof(c));
+                if (ok) {
+                    s_dp.saved = c;
+                    ++s_dp.write_count;
+                }
+                s_dp.last_result = ok ? k_nvs_saved : k_nvs_error;
+                (void)s_ch_telem.push_text(now_us, ok ? "drive cal: saved to NVS" : "drive cal: NVS save FAILED");
+            }
+            for (size_t i = 0u; i < k_drive_params; ++i) push_param(now_us, i, seq, false);
+            push_nvs(now_us, seq);
+            return idle ? k_ack_ok : k_ack_refused;
+        }
+        case k_cmd_revert:
+        case k_cmd_defaults:
+            if (!idle) return s_drive_bench_kind.load() != 0u ? k_ack_busy : k_ack_refused;
+            s_dp.ram = (cmd == k_cmd_revert) ? s_dp.saved : drive_cal_defaults();
+            use_ram_params();
+            if (cmd == k_cmd_revert) s_dp.last_result = k_nvs_loaded;
+            (void)s_ch_telem.push_text(now_us, cmd == k_cmd_revert ? "drive cal: NVS values in use"
+                                                                   : "drive cal: header defaults (not saved)");
+            for (size_t i = 0u; i < k_drive_params; ++i) push_param(now_us, i, seq, false);
+            push_nvs(now_us, seq);
+            return k_ack_ok;
+        case k_cmd_abort:
+            s_drive_bench_abort.fetch_add(1u);
+            return k_ack_ok;
+        case k_cmd_drive_bench:
+            if (pid != 1u && pid != 2u) return k_ack_bad;
+            if (s_drive_bench_kind.load() != 0u) return k_ack_busy;
+            if (!s_ota_allow.load() || s_ota.busy()) return k_ack_refused;
+            s_drive_bench_req.store(((s_drive_bench_req.load() >> 4) + 1u) << 4 | pid);
+            return k_ack_ok;
+        case k_cmd_drive_next:
+            s_drive_bench_next.fetch_add(1u);
+            return k_ack_ok;
+        default:
+            return k_ack_bad;
+    }
+}
+
+void handle_command(uint64_t now_us, const uint8_t* b, size_t len, bool& nvs_ready) {
+    uint32_t seq = 0u;
+    std::memcpy(&seq, b + 4, 4);
+    for (size_t k = 0u; k < 8u; ++k) {  // a resend: the cached answer, not applied again
+        if (s_dp.seen_seq[k] == seq && seq != 0u) {
+            push_ack(now_us, seq, s_dp.seen_cmd[k], s_dp.seen_res[k]);
+            return;
+        }
+    }
+    const uint8_t res = run_command(now_us, b, len, nvs_ready);
+    s_dp.seen_seq[s_dp.seen_next] = seq;
+    s_dp.seen_cmd[s_dp.seen_next] = b[8];
+    s_dp.seen_res[s_dp.seen_next] = res;
+    s_dp.seen_next = (s_dp.seen_next + 1u) % 8u;
+    push_ack(now_us, seq, b[8], res);
+}
+
 }  // namespace
 
 void telem_task(void*) {
@@ -131,11 +287,27 @@ void telem_task(void*) {
         std::printf("arm calibration: %s\n", valid ? "loaded from NVS" : (found ? "NVS blob invalid" : "none"));
     }
 
+    {  // drive calibration (wheels, track, wheel_pi): NVS, else geometry.h / tuning.h. Both builds.
+        drive_cal c{};
+        bool found = false;
+        const bool ok = nvs_ready && s_nvs.load_blob("drive_cal", &c, sizeof(c), found) && found;
+        const bool valid = ok && drive_cal_valid(c);
+        s_dp.saved = valid ? c : drive_cal_defaults();
+        s_dp.ram = s_dp.saved;
+        s_drive_cal_mbox.write(s_dp.ram);
+        std::printf("drive calibration: %s\n", valid ? "loaded from NVS" : (found ? "NVS blob invalid, defaults" : "defaults"));
+    }
+
     for (;;) {
         (void)xTaskDelayUntil(&wake, ticks_at_least_one(static_cast<uint32_t>(timing::telem_frame_period_us / 1000ull)));
         const uint64_t now_us = s_clock.now_us();
 
         s_link.poll(now_us);
+        s_pc_alive.store(s_link_ok && s_link.peer_ready());
+        {
+            uint8_t cmd[hal::EspUdpLink::k_cmd_max_bytes];
+            for (size_t len; (len = s_link.take_command(cmd)) != 0u;) handle_command(now_us, cmd, len, nvs_ready);
+        }
 
         // LEDs: the bench state, a setup animation over it (index 0 tasks, 1 calibrations). Written only when something changes.
         {
